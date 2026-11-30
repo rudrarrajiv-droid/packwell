@@ -78,10 +78,11 @@ export default function MonthlyActivityMatrix({
         if (hasActivity) {
           if (searchTerm.trim()) {
             const term = searchTerm.toLowerCase();
+            const matchCode = String(emp.employeeCode || '').toLowerCase().includes(term);
             const matchName = emp.name.toLowerCase().includes(term);
             const matchDesig = (emp.designation || '').toLowerCase().includes(term);
             const matchContractor = (emp.contractorName || '').toLowerCase().includes(term);
-            return matchName || matchDesig || matchContractor;
+            return matchCode || matchName || matchDesig || matchContractor;
           }
           return true;
         }
@@ -92,10 +93,11 @@ export default function MonthlyActivityMatrix({
         }
         if (searchTerm.trim()) {
           const term = searchTerm.toLowerCase();
+          const matchCode = String(emp.employeeCode || '').toLowerCase().includes(term);
           const matchName = emp.name.toLowerCase().includes(term);
           const matchDesig = (emp.designation || '').toLowerCase().includes(term);
           const matchContractor = (emp.contractorName || '').toLowerCase().includes(term);
-          return matchName || matchDesig || matchContractor;
+          return matchCode || matchName || matchDesig || matchContractor;
         }
         return true;
       });
@@ -153,10 +155,10 @@ export default function MonthlyActivityMatrix({
         <div className="flex items-center gap-4 flex-wrap">
           <input
             type="text"
-            placeholder="Search employee / designation..."
+            placeholder="Search by code, employee, designation..."
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
-            className="px-3 py-1.5 rounded-md border border-input bg-background text-foreground text-xs w-56 placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            className="px-3 py-1.5 rounded-md border border-input bg-background text-foreground text-xs w-64 placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
           />
 
           <label className="flex items-center gap-2 cursor-pointer select-none text-muted-foreground hover:text-foreground">
@@ -207,29 +209,36 @@ export default function MonthlyActivityMatrix({
                 {/* Sticky Left Headers */}
                 <th
                   rowSpan={2}
-                  className={`${thStickyClass} sticky left-0 z-30 w-10 min-w-[40px] text-center`}
+                  className={`${thStickyClass} sticky left-0 z-30 w-9 min-w-[36px] text-center`}
                   style={{ left: 0 }}
                 >
                   Sr.
                 </th>
                 <th
                   rowSpan={2}
+                  className={`${thStickyClass} sticky z-30 w-14 min-w-[54px] text-center font-bold text-primary`}
+                  style={{ left: '36px' }}
+                >
+                  Code
+                </th>
+                <th
+                  rowSpan={2}
                   className={`${thStickyClass} sticky z-30 w-44 min-w-[170px]`}
-                  style={{ left: '40px' }}
+                  style={{ left: '90px' }}
                 >
                   Employee Name
                 </th>
                 <th
                   rowSpan={2}
                   className={`${thStickyClass} sticky z-30 w-28 min-w-[110px]`}
-                  style={{ left: '210px' }}
+                  style={{ left: '260px' }}
                 >
                   Category
                 </th>
                 <th
                   rowSpan={2}
-                  className={`${thStickyClass} sticky z-30 w-28 min-w-[110px] border-r-2 border-border`}
-                  style={{ left: '320px' }}
+                  className={`${thStickyClass} sticky z-30 w-24 min-w-[95px] border-r-2 border-border`}
+                  style={{ left: '370px' }}
                 >
                   Basic
                 </th>
@@ -337,14 +346,14 @@ export default function MonthlyActivityMatrix({
             <tbody className="divide-y divide-border/50">
               {isLoading ? (
                 <tr>
-                  <td colSpan={4 + dates.length * 3 + 6} className="text-center py-16 text-muted-foreground">
+                  <td colSpan={5 + dates.length * 3 + 6} className="text-center py-16 text-muted-foreground">
                     <Loader2 className="w-8 h-8 animate-spin mx-auto mb-3 text-primary" />
                     Loading monthly attendance records...
                   </td>
                 </tr>
               ) : employeeData.length === 0 ? (
                 <tr>
-                  <td colSpan={4 + dates.length * 3 + 6} className="text-center py-16 text-muted-foreground">
+                  <td colSpan={5 + dates.length * 3 + 6} className="text-center py-16 text-muted-foreground">
                     <Users className="w-12 h-12 mx-auto mb-3 opacity-20" />
                     No employees matching the selected criteria found.
                   </td>
@@ -365,10 +374,18 @@ export default function MonthlyActivityMatrix({
                       {idx + 1}
                     </td>
 
+                    {/* Sticky Left: Code */}
+                    <td
+                      className={`${tdStickyClass} sticky z-10 text-center font-mono font-bold text-primary`}
+                      style={{ left: '36px' }}
+                    >
+                      {emp.employeeCode ?? '-'}
+                    </td>
+
                     {/* Sticky Left: Employee Name & Designation */}
                     <td
                       className={`${tdStickyClass} sticky z-10 font-medium text-foreground whitespace-nowrap`}
-                      style={{ left: '40px' }}
+                      style={{ left: '90px' }}
                     >
                       <div className="font-semibold text-foreground truncate max-w-[160px]" title={emp.name}>
                         {emp.name}
@@ -381,7 +398,7 @@ export default function MonthlyActivityMatrix({
                     {/* Sticky Left: Category */}
                     <td
                       className={`${tdStickyClass} sticky z-10 whitespace-nowrap`}
-                      style={{ left: '210px' }}
+                      style={{ left: '260px' }}
                     >
                       <span
                         className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
@@ -399,7 +416,7 @@ export default function MonthlyActivityMatrix({
                     {/* Sticky Left: Basic Salary */}
                     <td
                       className={`${tdStickyClass} sticky z-10 text-right font-mono border-r-2 border-border whitespace-nowrap`}
-                      style={{ left: '320px' }}
+                      style={{ left: '370px' }}
                     >
                       ₹{emp.basicSalary?.toLocaleString() || 0}
                     </td>
@@ -491,7 +508,7 @@ export default function MonthlyActivityMatrix({
                 <tr className="bg-muted font-bold border-t-2 border-border">
                   {/* Sticky Left: TOTAL */}
                   <td
-                    colSpan={4}
+                    colSpan={5}
                     className="px-3 py-2.5 text-right font-bold uppercase text-foreground sticky left-0 z-30 bg-muted border-r-2 border-border"
                     style={{ left: 0 }}
                   >

@@ -204,6 +204,7 @@ export default function SalarySheetTab() {
 
     const exportData = calculatedData.map((row, idx) => ({
       "Sr No.": idx + 1,
+      "Code": row.employeeCode ?? '-',
       "Employee Name": row.name,
       "Designation": row.designation,
       "Basic Salary": row.basicSalary,
@@ -355,6 +356,7 @@ export default function SalarySheetTab() {
               <thead className="text-xs text-muted-foreground bg-muted/50">
                 <tr>
                   <th className={thClass}>Sr No.</th>
+                  <th className={`${thClass} text-center font-bold text-primary`}>Code</th>
                   <th className={`${thClass} text-left sticky left-0 z-20 bg-[#f3f4f6] dark:bg-muted shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] print:static print:shadow-none`}>Employee Name</th>
                   <th className={`${thClass} text-left`}>Designation</th>
                   <th className={thClass}>Basic Salary</th>
@@ -378,14 +380,14 @@ export default function SalarySheetTab() {
               <tbody className="divide-y divide-border">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={19} className="text-center py-12 text-muted-foreground print-hidden">
+                    <td colSpan={20} className="text-center py-12 text-muted-foreground print-hidden">
                       <Loader2 className="w-8 h-8 animate-spin mx-auto mb-3" />
                       Calculating salary sheet...
                     </td>
                   </tr>
                 ) : calculatedData.length === 0 ? (
                   <tr>
-                    <td colSpan={19} className="text-center py-12 text-muted-foreground print-hidden">
+                    <td colSpan={20} className="text-center py-12 text-muted-foreground print-hidden">
                       <CheckCircle2 className="w-12 h-12 mx-auto mb-3 opacity-20" />
                       No attendance records found for selected period.
                     </td>
@@ -395,6 +397,7 @@ export default function SalarySheetTab() {
                     {calculatedData.map((row, index) => (
                       <tr key={row.id} className="hover:bg-muted/50 transition-colors group">
                         <td className={tdClass}>{index + 1}</td>
+                        <td className={`${tdClass} text-center font-mono font-bold text-primary`}>{row.employeeCode ?? '-'}</td>
                         <td className={`${tdClass} text-left font-medium whitespace-nowrap sticky left-0 z-10 bg-card group-hover:bg-muted/50 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] print:static print:shadow-none`}>{row.name}</td>
                         <td className={`${tdClass} text-left text-muted-foreground`}>{row.designation}</td>
                         <td className={tdClass}>₹{row.basicSalary}</td>

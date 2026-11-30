@@ -270,8 +270,8 @@ export default function MonthlyReportTab() {
       { totalPresent: 0, totalOTHours: 0, totalRefreshment: 0, totalDaysAmount: 0, totalOTAmount: 0, grossSalary: 0 }
     );
 
-    const headerRow1: (string | number)[] = ['Sr.', 'Employee Name', 'Category', 'Designation', 'Basic Salary'];
-    const headerRow2: (string | number)[] = ['', '', '', '', ''];
+    const headerRow1: (string | number)[] = ['Sr.', 'Code', 'Employee Name', 'Category', 'Designation', 'Basic Salary'];
+    const headerRow2: (string | number)[] = ['', '', '', '', '', ''];
 
     datesInRange.forEach(dateStr => {
       const dateObj = new Date(dateStr + 'T00:00:00');
@@ -285,13 +285,14 @@ export default function MonthlyReportTab() {
     });
 
     headerRow1.push('Total Days', 'Total OT (Hrs)', 'Total Ref (₹)', 'Days Amount (₹)', 'OT Amount (₹)', 'Gross Salary (₹)');
-    headerRow2.push('', '', '', '', '', '');
+    headerRow2.push('', '', '', '', '', '', '');
 
     const dataRows: (string | number)[][] = [headerRow1, headerRow2];
 
     activeEmps.forEach((emp, index) => {
       const row: (string | number)[] = [
         index + 1,
+        emp.employeeCode ?? '-',
         emp.name,
         emp.category === 'COMPANY' ? 'Company' : `Wages (${emp.contractorName || ''})`,
         emp.designation || '',
@@ -370,6 +371,7 @@ export default function MonthlyReportTab() {
 
     const cols: { wch: number }[] = [
       { wch: 6 },
+      { wch: 8 },
       { wch: 22 },
       { wch: 15 },
       { wch: 16 },
@@ -408,6 +410,7 @@ export default function MonthlyReportTab() {
         return;
       }
       const exportData = reportData.map(row => ({
+        "Code": row.employeeCode ?? '-',
         Category: row.category === 'COMPANY' ? 'Company' : `Wages (${row.contractorName || ''})`,
         "Employee Name": row.name,
         Designation: row.designation,
@@ -625,6 +628,7 @@ export default function MonthlyReportTab() {
             <table className="w-full text-sm text-left">
               <thead className="text-xs text-muted-foreground bg-muted/50 sticky top-0 z-10 shadow-sm">
                 <tr>
+                  <th className={thClass}>Code</th>
                   <th className={thClass}>Category</th>
                   <th className={thClass}>Employee Name</th>
                   <th className={thClass}>Designation</th>
@@ -641,7 +645,7 @@ export default function MonthlyReportTab() {
               {!isLoading && reportData.length > 0 && (
                 <tbody className="bg-muted/30 border-b-2 border-border font-bold">
                   <tr>
-                    <td colSpan={4} className="px-3 py-4 text-right text-foreground uppercase tracking-wider">
+                    <td colSpan={5} className="px-3 py-4 text-right text-foreground uppercase tracking-wider">
                       Grand Total
                     </td>
                     <td className="px-3 py-4 text-primary">
@@ -671,14 +675,14 @@ export default function MonthlyReportTab() {
               <tbody className="divide-y divide-border/50">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={10} className="text-center py-12 text-muted-foreground">
+                    <td colSpan={11} className="text-center py-12 text-muted-foreground">
                       <Loader2 className="w-8 h-8 animate-spin mx-auto mb-3" />
                       Calculating employee report...
                     </td>
                   </tr>
                 ) : reportData.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="text-center py-12 text-muted-foreground">
+                    <td colSpan={11} className="text-center py-12 text-muted-foreground">
                       <Users className="w-12 h-12 mx-auto mb-3 opacity-20" />
                       No attendance records found from {fromDate} to {toDate}.
                     </td>
@@ -690,6 +694,7 @@ export default function MonthlyReportTab() {
                       className="hover:bg-muted/50 transition-colors cursor-pointer"
                       onClick={() => setSelectedEmployeeForLedger(row)}
                     >
+                      <td className={`${tdClass} font-bold text-primary font-mono`}>{row.employeeCode ?? '-'}</td>
                       <td className={tdClass}>
                         <span className={`inline-flex items-center px-2 py-1 rounded-md text-xs font-medium ${row.category === 'COMPANY' ? 'bg-blue-100 text-blue-800 border border-blue-200' : 'bg-amber-100 text-amber-800 border border-amber-200'}`}>
                           {row.category === 'COMPANY' ? 'Company' : `Wages ${row.contractorName ? `(${row.contractorName})` : ''}`}
