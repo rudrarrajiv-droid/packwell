@@ -64,6 +64,7 @@ function ValidationDialog({ isOpen, onClose }: { isOpen: boolean, onClose: () =>
 
 export default function JobCards() {
   const { user, hasRole } = useAuth();
+  const queryClient = useQueryClient();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingJobCard, setEditingJobCard] = useState<any>(null);
   const [printingJobCard, setPrintingJobCard] = useState<any>(null);
@@ -91,8 +92,9 @@ export default function JobCards() {
   // Smart Relational Filtering + Status Ordering
   const filteredCards = useMemo(() => {
     let list = jobCards.filter(jc => {
-      // Only show DELETED records if admin has toggled it on
-      if (jc.status === 'DELETED') return showDeleted && hasRole('ADMIN');
+      // Only show DELETED / archived records if admin has toggled it on
+      const isDeleted = jc.status === 'DELETED' || jc.isArchived || Boolean(jc.deletedAt);
+      if (isDeleted) return showDeleted && hasRole('ADMIN');
       const matchC = (jc.customerName || '').toLowerCase().includes(appliedSearchCustomer.toLowerCase());
       const matchP = (jc.productName || '').toLowerCase().includes(appliedSearchProduct.toLowerCase());
       const matchJ = (jc.jobCardNo || '').toLowerCase().includes(appliedSearchJC.toLowerCase());
@@ -484,10 +486,18 @@ export default function JobCards() {
                           {hasRole('ADMIN') && (
                             <button 
                               onClick={async () => {
-                                if (window.confirm(`Are you sure you want to delete Job Card ${jc.jobCardNo}?\n\nThis will permanently mark it as DELETED. The job card number will NOT be reused. This action cannot be undone.`)) {
+                                if (window.confirm(`Are you sure you want to delete Job Card ${jc.jobCardNo}?\n\nThis will permanently mark it as DELETED across Job Cards and Job Costing (P/L), and unreserve its allocated reels. The job card number will NOT be reused. This action cannot be undone.`)) {
                                   try {
                                     await deleteJobCardSoft(jc.id, user?.name);
-                                    refetchCards();
+                                    await Promise.all([
+                                      refetchCards(),
+                                      queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
+                                      queryClient.invalidateQueries({ queryKey: ['jobCards'] }),
+                                      queryClient.invalidateQueries({ queryKey: ['reels'] }),
+                                      queryClient.invalidateQueries({ queryKey: ['reels-all'] }),
+                                      queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] }),
+                                      queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
+                                    ]);
                                   } catch (err: any) {
                                     alert('Failed to delete Job Card: ' + err.message);
                                   }

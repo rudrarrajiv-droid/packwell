@@ -1282,12 +1282,17 @@ export const unreserveAllReelsForJobCard = async (
 ): Promise<void> => {
   const { data: jcRow, error: jcErr } = await supabase
     .from('job_cards')
-    .select('firestore_document_id, job_card_no, status, raw_data')
+    .select('firestore_document_id, job_card_no, status, is_archived, deleted_at, raw_data')
     .eq('firestore_document_id', jobCardId)
     .single();
 
   if (jcErr || !jcRow) {
     console.warn('Target Job Card not found for unreserving reels:', jcErr);
+    return;
+  }
+
+  // Never restore or mark a deleted/archived job card as COMPLETED
+  if (jcRow.status === 'DELETED' || jcRow.is_archived || jcRow.deleted_at) {
     return;
   }
 

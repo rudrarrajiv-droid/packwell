@@ -197,7 +197,7 @@ export default function PurchaseOrders() {
 
       // Match Job Card if already generated
       const matchingJobCard = allJobCards.find((jc: any) => 
-        jc.status !== 'DELETED' && (
+        jc.status !== 'DELETED' && !jc.isArchived && !jc.deletedAt && (
           (jc.poId && jc.poId === po.id) ||
           (jc.poNo && po.poNo && jc.poNo.trim().toLowerCase() === po.poNo.trim().toLowerCase())
         )
@@ -301,12 +301,22 @@ export default function PurchaseOrders() {
 
   const handleDeletePo = async (po: any) => {
     if (!po.id) return;
-    if (!window.confirm(`Are you sure you want to permanently delete PO #${po.poNo}?`)) return;
+    const linkedMsg = po.jobCard
+      ? `\n\nLinked Job Card #${po.jobCard.jobCardNo} will also be deleted from Job Cards & Job Costing (P/L) and its reserved reels will be unreserved.`
+      : '';
+    if (!window.confirm(`Are you sure you want to permanently delete PO #${po.poNo}?${linkedMsg}`)) return;
 
     setDeletingPoId(po.id);
     try {
       await deletePurchaseOrder(po.id, user?.name || 'System');
-      await queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
+        queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
+        queryClient.invalidateQueries({ queryKey: ['jobCards'] }),
+        queryClient.invalidateQueries({ queryKey: ['reels'] }),
+        queryClient.invalidateQueries({ queryKey: ['reels-all'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] }),
+      ]);
     } catch (err: any) {
       alert('Failed to delete PO: ' + err.message);
     } finally {

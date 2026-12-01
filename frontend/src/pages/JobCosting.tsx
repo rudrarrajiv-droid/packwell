@@ -2,10 +2,10 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
-  Calculator, Search, Download,
+  Calculator, Search, Download, Calendar,
   TrendingUp, TrendingDown, AlertTriangle, Layers,
   Eye, RefreshCw, Sparkles, Gauge, ArrowRight, FileText,
-  Printer, X
+  Printer, X, ArrowUpDown
 } from 'lucide-react';
 import { getAllJobCards } from '../lib/supabase/jobCardService';
 import { getReels } from '../lib/supabase/reelService';
@@ -23,6 +23,57 @@ import { cn } from '../lib/utils';
 
 // Strict Cutoff Date: Only job cards on or after 1 November 2026 (01/11/2026)
 const CUTOFF_DATE = '2026-11-01';
+const CUTOFF_MONTH = '2026-11';
+
+type CostingSortOrder =
+  | 'DEFAULT_SEQUENCE'
+  | 'HIGHEST_PROFIT'
+  | 'LOWEST_PROFIT'
+  | 'HIGHEST_LOSS'
+  | 'LOWEST_LOSS';
+
+const getCurrentYearMonth = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+};
+
+const getLastYearMonth = (): string => {
+  const now = new Date();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const ym = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+  return ym < CUTOFF_MONTH ? CUTOFF_MONTH : ym;
+};
+
+const getMonthRange = (yearMonth: string): { start: string; end: string } => {
+  const [yStr, mStr] = yearMonth.split('-');
+  const y = parseInt(yStr, 10);
+  const m = parseInt(mStr, 10);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) {
+    return { start: CUTOFF_DATE, end: CUTOFF_DATE };
+  }
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    start: `${y}-${String(m).padStart(2, '0')}-01`,
+    end: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+  };
+};
+
+const formatPeriodLabel = (selectedMonth: string, isAllPeriod: boolean, fromDate: string, toDate: string): string => {
+  if (isAllPeriod) return '01/11/2026 Onwards';
+  if (selectedMonth && /^\d{4}-\d{2}$/.test(selectedMonth)) {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  }
+  const fmt = (iso: string) => {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+    const [y, m, d] = iso.split('-');
+    return `${d}/${m}/${y}`;
+  };
+  if (fromDate && toDate) return `${fmt(fromDate)} - ${fmt(toDate)}`;
+  return 'Custom Range';
+};
 
 /**
  * Normalizes any date string (YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY, ISO) to YYYY-MM-DD
@@ -109,10 +160,93 @@ const getPendingLabel = (row: JobCostingData): string => {
 
 export default function JobCosting() {
   const queryClient = useQueryClient();
+  const currentYearMonth = useMemo(() => getCurrentYearMonth(), []);
+  const initialRange = useMemo(() => getMonthRange(currentYearMonth), [currentYearMonth]);
+
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentYearMonth);
+  const [fromDate, setFromDate] = useState<string>(initialRange.start);
+  const [toDate, setToDate] = useState<string>(initialRange.end);
+  const [isAllPeriod, setIsAllPeriod] = useState<boolean>(false);
+
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'ALL' | 'PROFIT' | 'LOSS' | 'PENDING'>('ALL');
+  const [sortOrder, setSortOrder] = useState<CostingSortOrder>('DEFAULT_SEQUENCE');
   const [selectedCosting, setSelectedCosting] = useState<JobCostingData | null>(null);
   const [viewingJobCard, setViewingJobCard] = useState<any | null>(null);
+
+  const handleSelectMonth = (ym: string) => {
+    if (!ym) return;
+    const clamped = ym < CUTOFF_MONTH ? CUTOFF_MONTH : ym;
+    const range = getMonthRange(clamped);
+    setSelectedMonth(clamped);
+    setFromDate(range.start);
+    setToDate(range.end);
+    setIsAllPeriod(false);
+  };
+
+  const handleSetThisMonth = () => {
+    const ym = getCurrentYearMonth();
+    const range = getMonthRange(ym);
+    setSelectedMonth(ym);
+    setFromDate(range.start);
+    setToDate(range.end);
+    setIsAllPeriod(false);
+  };
+
+  const handleSetLastMonth = () => {
+    const ym = getLastYearMonth();
+    const range = getMonthRange(ym);
+    setSelectedMonth(ym);
+    setFromDate(range.start);
+    setToDate(range.end);
+    setIsAllPeriod(false);
+  };
+
+  const handleSetAllPeriod = () => {
+    const range = getMonthRange(getCurrentYearMonth());
+    setSelectedMonth('');
+    setFromDate(CUTOFF_DATE);
+    setToDate(range.end);
+    setIsAllPeriod(true);
+  };
+
+  const handleFromDateChange = (val: string) => {
+    const clamped = val && val < CUTOFF_DATE ? CUTOFF_DATE : val;
+    setFromDate(clamped);
+    setSelectedMonth('');
+    setIsAllPeriod(false);
+  };
+
+  const handleToDateChange = (val: string) => {
+    setToDate(val);
+    setSelectedMonth('');
+    setIsAllPeriod(false);
+  };
+
+  const handleFilterButtonClick = (nextFilter: 'ALL' | 'PROFIT' | 'LOSS' | 'PENDING') => {
+    setFilterType(nextFilter);
+    if (nextFilter === 'ALL' || nextFilter === 'PENDING') {
+      setSortOrder('DEFAULT_SEQUENCE');
+    } else if (nextFilter === 'PROFIT' && (sortOrder === 'HIGHEST_LOSS' || sortOrder === 'LOWEST_LOSS')) {
+      setSortOrder('DEFAULT_SEQUENCE');
+    } else if (nextFilter === 'LOSS' && (sortOrder === 'HIGHEST_PROFIT' || sortOrder === 'LOWEST_PROFIT')) {
+      setSortOrder('DEFAULT_SEQUENCE');
+    }
+  };
+
+  const handleSortOrderChange = (nextOrder: CostingSortOrder) => {
+    setSortOrder(nextOrder);
+    if (nextOrder === 'HIGHEST_PROFIT' || nextOrder === 'LOWEST_PROFIT') {
+      setFilterType('PROFIT');
+    } else if (nextOrder === 'HIGHEST_LOSS' || nextOrder === 'LOWEST_LOSS') {
+      setFilterType('LOSS');
+    }
+  };
+
+  const periodLabel = useMemo(
+    () => formatPeriodLabel(selectedMonth, isAllPeriod, fromDate, toDate),
+    [selectedMonth, isAllPeriod, fromDate, toDate]
+  );
 
   const { standardRate } = useConversionCost();
 
@@ -149,10 +283,16 @@ export default function JobCosting() {
     [finishGoods, products, purchaseOrders, reels]
   );
 
-  // 4. Process Costing Rows (Strictly 01/11/2026 onwards + Reel Allocated only)
+  // 4. Process Costing Rows (Strictly 01/11/2026 onwards + Reel Allocated only + Not Deleted/Archived)
   const costingRows = useMemo(() => {
     return jobCards
-      .filter((jc: any) => isJobCardFromNov1OrLater(jc) && isJobCardAllocated(jc))
+      .filter((jc: any) =>
+        jc.status !== 'DELETED' &&
+        !jc.isArchived &&
+        !jc.deletedAt &&
+        isJobCardFromNov1OrLater(jc) &&
+        isJobCardAllocated(jc)
+      )
       .map((jc: any) =>
         buildJobCostingData(jc, reels, {
           finishGoods,
@@ -163,12 +303,14 @@ export default function JobCosting() {
       );
   }, [jobCards, reels, finishGoods, products, purchaseOrders, standardRate]);
 
-  // 5. Filter Rows
-  const filteredRows = useMemo(() => {
+  // 5. Filter by Month / Date Range + Search (used for accurate filter button counts)
+  const periodRows = useMemo(() => {
     return costingRows.filter((item) => {
-      if (filterType === 'PROFIT' && (item.netProfitLoss === null || item.netProfitLoss < 0)) return false;
-      if (filterType === 'LOSS' && (item.netProfitLoss === null || item.netProfitLoss >= 0)) return false;
-      if (filterType === 'PENDING' && item.netProfitLoss !== null) return false;
+      if (!isAllPeriod) {
+        const itemDate = parseDateToIso(item.jobCardDate);
+        if (fromDate && (!itemDate || itemDate < fromDate)) return false;
+        if (toDate && (!itemDate || itemDate > toDate)) return false;
+      }
 
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -180,9 +322,32 @@ export default function JobCosting() {
 
       return true;
     });
-  }, [costingRows, filterType, search]);
+  }, [costingRows, isAllPeriod, fromDate, toDate, search]);
 
-  // 6. Automatic 3-Tier Sequence:
+  const periodCounts = useMemo(() => {
+    let profit = 0;
+    let loss = 0;
+    let pending = 0;
+    periodRows.forEach((r) => {
+      if (r.netProfitLoss === null) pending++;
+      else if (r.netProfitLoss >= 0) profit++;
+      else loss++;
+    });
+    return { total: periodRows.length, profit, loss, pending };
+  }, [periodRows]);
+
+  // 6. Status Filter Rows
+  const filteredRows = useMemo(() => {
+    return periodRows.filter((item) => {
+      if (filterType === 'PROFIT' && (item.netProfitLoss === null || item.netProfitLoss < 0)) return false;
+      if (filterType === 'LOSS' && (item.netProfitLoss === null || item.netProfitLoss >= 0)) return false;
+      if (filterType === 'PENDING' && item.netProfitLoss !== null) return false;
+      return true;
+    });
+  }, [periodRows, filterType]);
+
+  // 7. Automatic 3-Tier Sequence OR Profit/Loss Ranking Sort
+  // Default Sequence:
   // Tier 1 (Top): Pending DPR jobs -> Date-wise oldest date at the top, descending to newer
   // Tier 2 (Middle): Loss jobs -> Largest loss at the top, sequence decreasing downwards
   // Tier 3 (Bottom/Depth): Profit jobs -> Lowest profit at the top, sequence increasing downwards
@@ -194,6 +359,34 @@ export default function JobCosting() {
     };
 
     return [...filteredRows].sort((a, b) => {
+      if (sortOrder === 'HIGHEST_PROFIT') {
+        const plA = a.netProfitLoss ?? -Infinity;
+        const plB = b.netProfitLoss ?? -Infinity;
+        if (plB !== plA) return plB - plA;
+        return (a.jobCardNo || '').localeCompare(b.jobCardNo || '');
+      }
+
+      if (sortOrder === 'LOWEST_PROFIT') {
+        const plA = a.netProfitLoss ?? Infinity;
+        const plB = b.netProfitLoss ?? Infinity;
+        if (plA !== plB) return plA - plB;
+        return (a.jobCardNo || '').localeCompare(b.jobCardNo || '');
+      }
+
+      if (sortOrder === 'HIGHEST_LOSS') {
+        const plA = a.netProfitLoss ?? Infinity;
+        const plB = b.netProfitLoss ?? Infinity;
+        if (plA !== plB) return plA - plB; // Most negative first
+        return (a.jobCardNo || '').localeCompare(b.jobCardNo || '');
+      }
+
+      if (sortOrder === 'LOWEST_LOSS') {
+        const plA = a.netProfitLoss ?? -Infinity;
+        const plB = b.netProfitLoss ?? -Infinity;
+        if (plB !== plA) return plB - plA; // Least negative first
+        return (a.jobCardNo || '').localeCompare(b.jobCardNo || '');
+      }
+
       const tierA = getTier(a);
       const tierB = getTier(b);
 
@@ -221,7 +414,7 @@ export default function JobCosting() {
 
       return (a.jobCardNo || '').localeCompare(b.jobCardNo || '');
     });
-  }, [filteredRows]);
+  }, [filteredRows, sortOrder]);
 
   // Executive Top Aggregates
   const summary = useMemo(() => {
@@ -293,12 +486,13 @@ export default function JobCosting() {
         r.netProfitLoss === null
           ? getPendingLabel(r)
           : r.netProfitLoss >= 0
-          ? 'PROFIT'
-          : 'LOSS',
+            ? 'PROFIT'
+            : 'LOSS',
       'Loss / Profit Reason (Remarks)': r.notes || '',
     }));
 
-    exportToExcel(exportData, 'Job_Full_Costing_Report_01_11_2026_Onwards');
+    const safeLabel = periodLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+    exportToExcel(exportData, `Job_Full_Costing_Report_${safeLabel}`);
   };
 
   return (
@@ -315,7 +509,7 @@ export default function JobCosting() {
                 Job Card Full Costing &amp; P/L Sheet
               </h1>
               <span className="text-[11px] font-black uppercase tracking-wider px-2.5 py-0.5 bg-blue-100 text-blue-900 rounded-full border border-blue-300 shadow-xs">
-                01/11/2026 Onwards
+                {periodLabel}
               </span>
             </div>
             <p className="text-xs text-muted-foreground mt-1">
@@ -363,7 +557,7 @@ export default function JobCosting() {
           </div>
           <div className="mt-3 flex items-baseline gap-2">
             <span className="text-3xl font-black text-foreground">{summary.totalCards}</span>
-            <span className="text-xs text-muted-foreground font-semibold">Jobs (01/11/2026+)</span>
+            <span className="text-xs text-muted-foreground font-semibold">Jobs ({periodLabel})</span>
           </div>
           <div className="mt-2 text-xs text-muted-foreground font-medium flex items-center gap-3">
             <span className="text-emerald-600 font-bold">{summary.profitCount} Profit</span>
@@ -447,71 +641,172 @@ export default function JobCosting() {
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
-      <div className="bg-card p-4 rounded-xl border border-border shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Job No, Customer, Job Name..."
-            className="w-full pl-9 pr-4 py-2 bg-secondary/50 border border-border rounded-xl text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+      {/* Month / Date Range + Filter and Search Bar */}
+      <div className="bg-card p-4 rounded-xl border border-border shadow-sm space-y-3">
+        {/* Row 1: Month Selector, Quick Presets & Custom Date Range */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/70">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-secondary/50 border border-border rounded-xl px-2.5 py-1.5">
+              <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="text-[11px] font-bold text-muted-foreground">Month:</span>
+              <input
+                type="month"
+                min={CUTOFF_MONTH}
+                value={selectedMonth}
+                onChange={(e) => handleSelectMonth(e.target.value)}
+                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+                title="Select specific month (01/11/2026 onwards)"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSetThisMonth}
+                className={cn(
+                  'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border',
+                  !isAllPeriod && selectedMonth === currentYearMonth
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
+                )}
+              >
+                This Month
+              </button>
+              <button
+                type="button"
+                onClick={handleSetLastMonth}
+                className={cn(
+                  'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border',
+                  !isAllPeriod && selectedMonth === getLastYearMonth() && selectedMonth !== currentYearMonth
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
+                )}
+              >
+                Last Month
+              </button>
+              <button
+                type="button"
+                onClick={handleSetAllPeriod}
+                className={cn(
+                  'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border',
+                  isAllPeriod
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
+                )}
+              >
+                All (Nov 2026+)
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-secondary/50 border border-border rounded-xl px-2.5 py-1.5">
+              <span className="text-[11px] font-bold text-muted-foreground">From:</span>
+              <input
+                type="date"
+                min={CUTOFF_DATE}
+                value={fromDate}
+                onChange={(e) => handleFromDateChange(e.target.value)}
+                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 bg-secondary/50 border border-border rounded-xl px-2.5 py-1.5">
+              <span className="text-[11px] font-bold text-muted-foreground">To:</span>
+              <input
+                type="date"
+                min={fromDate || CUTOFF_DATE}
+                value={toDate}
+                onChange={(e) => handleToDateChange(e.target.value)}
+                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+              />
+            </div>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={() => setFilterType('ALL')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
-              filterType === 'ALL'
-                ? 'bg-blue-600 text-white shadow-sm'
-                : 'bg-secondary text-muted-foreground hover:text-foreground'
-            )}
-          >
-            All ({summary.totalCards})
-          </button>
+        {/* Row 2: Search + Status Filter Pills + Profit/Loss Ranking Filter */}
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+          <div className="relative w-full lg:w-72">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search Job No, Customer, Job Name..."
+              className="w-full pl-9 pr-4 py-2 bg-secondary/50 border border-border rounded-xl text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setFilterType('PROFIT')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
-              filterType === 'PROFIT'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'bg-secondary text-muted-foreground hover:text-foreground'
-            )}
-          >
-            Profit ({summary.profitCount})
-          </button>
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleFilterButtonClick('ALL')}
+                className={cn(
+                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  filterType === 'ALL'
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'bg-secondary text-muted-foreground hover:text-foreground'
+                )}
+              >
+                All ({periodCounts.total})
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setFilterType('LOSS')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
-              filterType === 'LOSS'
-                ? 'bg-red-600 text-white shadow-sm'
-                : 'bg-secondary text-muted-foreground hover:text-foreground'
-            )}
-          >
-            Loss ({summary.lossCount})
-          </button>
+              <button
+                type="button"
+                onClick={() => handleFilterButtonClick('PROFIT')}
+                className={cn(
+                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  filterType === 'PROFIT'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-secondary text-muted-foreground hover:text-foreground'
+                )}
+              >
+                Only Profit ({periodCounts.profit})
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setFilterType('PENDING')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
-              filterType === 'PENDING'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : 'bg-secondary text-muted-foreground hover:text-foreground'
-            )}
-          >
-            Pending ({summary.pendingCount})
-          </button>
+              <button
+                type="button"
+                onClick={() => handleFilterButtonClick('LOSS')}
+                className={cn(
+                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  filterType === 'LOSS'
+                    ? 'bg-red-600 text-white shadow-sm'
+                    : 'bg-secondary text-muted-foreground hover:text-foreground'
+                )}
+              >
+                Only Loss ({periodCounts.loss})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleFilterButtonClick('PENDING')}
+                className={cn(
+                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  filterType === 'PENDING'
+                    ? 'bg-amber-600 text-white shadow-sm'
+                    : 'bg-secondary text-muted-foreground hover:text-foreground'
+                )}
+              >
+                Only Pending ({periodCounts.pending})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-secondary/60 border border-border rounded-xl px-2.5 py-1.5">
+              <ArrowUpDown className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <select
+                value={sortOrder}
+                onChange={(e) => handleSortOrderChange(e.target.value as CostingSortOrder)}
+                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+                title="Sort / Filter Ranking Order"
+              >
+                <option value="DEFAULT_SEQUENCE">Sequence Wise (Pending → Loss → Profit)</option>
+                <option value="HIGHEST_PROFIT">Highest Profit Job (High → Low)</option>
+                <option value="LOWEST_PROFIT">Lowest Profit Job (Low → High)</option>
+                <option value="HIGHEST_LOSS">Highest Loss Job (High → Low)</option>
+                <option value="LOWEST_LOSS">Lowest Loss Job (Low → High)</option>
+              </select>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -545,9 +840,9 @@ export default function JobCosting() {
                   <td colSpan={7} className="py-12 text-center text-muted-foreground">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Calculator className="w-10 h-10 text-muted-foreground/40" />
-                      <p className="font-bold text-foreground">No Job Cards found for 01/11/2026 onwards</p>
+                      <p className="font-bold text-foreground">No Job Cards found for {periodLabel}</p>
                       <p className="text-xs">
-                        As per rule, only Job Cards created on or after 01/11/2026 with allocated reels are displayed here.
+                        Try switching the Month or Date Range above, or clearing the search/status filters.
                       </p>
                     </div>
                   </td>

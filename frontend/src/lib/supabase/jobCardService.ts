@@ -602,12 +602,56 @@ export const deleteJobCardSoft = async (id: string, user: string = 'System'): Pr
     throw new Error('Job card soft-delete RPC did not complete successfully.');
   }
 
+  // Reconcile active reel reservations across all reels so no reservation remains on deleted Job Card
+  try {
+    await supabase.rpc('reconcile_active_reel_reservations');
+  } catch (recErr) {
+    console.warn('Reconcile RPC warning after deleting job card:', recErr);
+  }
+
+  // Also clear any legacy direct reserved_for_jc references on reels
+  try {
+    const orFilters = [`reserved_for_jc.eq.${id}`];
+    if (jobCardNo) {
+      orFilters.push(`reserved_for_jc.eq.${jobCardNo}`);
+    }
+    const { data: legacyReels } = await supabase
+      .from('reels')
+      .select('firestore_document_id, raw_data')
+      .or(orFilters.join(','));
+
+    if (legacyReels && legacyReels.length > 0) {
+      const now = new Date().toISOString();
+      for (const r of legacyReels) {
+        const rRaw = (r.raw_data || {}) as Record<string, any>;
+        await supabase
+          .from('reels')
+          .update({
+            reserved_for_jc: null,
+            active_reserved_weight: 0,
+            updated_at: now,
+            updated_by: user || 'System',
+            raw_data: {
+              ...rRaw,
+              reservedForJC: null,
+              activeReservedWeight: 0,
+              updatedAt: now,
+              updatedBy: user || 'System',
+            },
+          })
+          .eq('firestore_document_id', r.firestore_document_id);
+      }
+    }
+  } catch (legacyErr) {
+    console.warn('Warning clearing direct reserved_for_jc after delete:', legacyErr);
+  }
+
   await logActivity({
     user,
     action: 'Deleted (Soft)',
     entity: 'jobCards',
     referenceId: id,
-    details: `Deleted job card ${jobCardNo} — number permanently retired`,
+    details: `Deleted job card ${jobCardNo} — number permanently retired & reels unreserved`,
   });
 
   return true;

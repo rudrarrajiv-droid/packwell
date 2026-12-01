@@ -1,5 +1,6 @@
 import { supabase } from './config';
 import { logActivity } from './activityLogService';
+import { deleteJobCardSoft } from './jobCardService';
 
 export interface PurchaseOrder {
   id?: string;
@@ -731,6 +732,57 @@ export const updatePurchaseOrder = async (
 };
 
 export const deletePurchaseOrder = async (id: string, user: string): Promise<boolean> => {
+  // 1. Fetch PO details so we can safely locate all linked Job Cards
+  const { data: poRow } = await supabase
+    .from('purchase_orders')
+    .select('firestore_document_id, po_no, customer_name')
+    .eq('firestore_document_id', id)
+    .maybeSingle();
+
+  // 2. Find any non-deleted Job Cards linked to this PO (by po_id_raw, or safe po_no+customer_name fallback if po_id_raw is null)
+  const linkedJobCardIds = new Map<string, string>();
+
+  const { data: byIdJCs, error: jcByIdErr } = await supabase
+    .from('job_cards')
+    .select('firestore_document_id, job_card_no, status, is_archived, deleted_at')
+    .eq('po_id_raw', id);
+
+  if (jcByIdErr) {
+    console.error('Error finding linked job cards by po_id_raw:', jcByIdErr);
+    throw jcByIdErr;
+  }
+
+  for (const jc of byIdJCs || []) {
+    if (jc.status !== 'DELETED' && !jc.is_archived && !jc.deleted_at) {
+      linkedJobCardIds.set(jc.firestore_document_id, jc.job_card_no || jc.firestore_document_id);
+    }
+  }
+
+  const poNoTrimmed = (poRow?.po_no || '').trim();
+  const customerTrimmed = (poRow?.customer_name || '').trim();
+  if (poNoTrimmed) {
+    const { data: byPoNoJCs } = await supabase
+      .from('job_cards')
+      .select('firestore_document_id, job_card_no, po_id_raw, po_no, customer_name, status, is_archived, deleted_at')
+      .is('po_id_raw', null)
+      .eq('po_no', poNoTrimmed);
+
+    for (const jc of byPoNoJCs || []) {
+      const sameCust = !customerTrimmed || (jc.customer_name || '').trim().toLowerCase() === customerTrimmed.toLowerCase();
+      if (sameCust && jc.status !== 'DELETED' && !jc.is_archived && !jc.deleted_at) {
+        linkedJobCardIds.set(jc.firestore_document_id, jc.job_card_no || jc.firestore_document_id);
+      }
+    }
+  }
+
+  // 3. Soft-delete all linked Job Cards first (retires number, hides from Job Cards & Job Costing P/L, and unreserves reels)
+  const deletedJcNos: string[] = [];
+  for (const [jcId, jcNo] of linkedJobCardIds.entries()) {
+    await deleteJobCardSoft(jcId, user || 'System');
+    deletedJcNos.push(jcNo);
+  }
+
+  // 4. Delete the Purchase Order
   const { error } = await supabase
     .from('purchase_orders')
     .delete()
@@ -746,6 +798,9 @@ export const deletePurchaseOrder = async (id: string, user: string): Promise<boo
     action: `Deleted Purchase Order (ID: ${id})`,
     entity: 'purchaseOrders',
     referenceId: id,
+    details: deletedJcNos.length > 0
+      ? `Deleted PO ${poNoTrimmed || id} along with linked Job Card(s): ${deletedJcNos.join(', ')}`
+      : `Deleted PO ${poNoTrimmed || id}`,
   });
 
   return true;
