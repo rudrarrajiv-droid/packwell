@@ -451,7 +451,13 @@ export const buildJobCostingData = (
       allocatedWeight = Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
     }
 
-    let reelRate = savedLayer?.reelRate;
+    const specChanged =
+      savedLayer &&
+      (Number(savedLayer.gsm || 0) !== gsm ||
+        String(savedLayer.bf || '').trim() !== String(bf || '').trim() ||
+        String(savedLayer.paperType || '').trim() !== String(paperType || '').trim());
+
+    let reelRate = specChanged ? 0 : savedLayer?.reelRate;
     if (reelRate === undefined || reelRate === null || reelRate === 0) {
       if (layer.allocatedReels && layer.allocatedReels.length > 0) {
         const firstReelNo = String(layer.allocatedReels[0].reelNumber || '').trim().toUpperCase();

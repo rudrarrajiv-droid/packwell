@@ -4,7 +4,7 @@ import { X, Plus, Trash2, Loader2, Search, ChevronDown, Sparkles, Building2, Pac
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getProducts, createProduct } from '../../lib/supabase/productService';
 import { getCustomers, createCustomer } from '../../lib/supabase/customerService';
-import { createPurchaseOrders, purchaseOrderNumberExists, getExistingPOInfo, type ExistingPOInfo, getPendingPOsForCustomerAndProducts, bulkCloseCustomerPOs, getPurchaseOrderBalance, type PurchaseOrder } from '../../lib/supabase/purchaseOrderService';
+import { createPurchaseOrders, purchaseOrderNumberExists, getExistingPOInfo, getNextPINumber, type ExistingPOInfo, getPendingPOsForCustomerAndProducts, bulkCloseCustomerPOs, getPurchaseOrderBalance, type PurchaseOrder } from '../../lib/supabase/purchaseOrderService';
 import { useAuth } from '../../contexts/AuthContext';
 import { cn, getCustomerDisplayLabel } from '../../lib/utils';
 import RMStatusPanel from './RMStatusPanel';
@@ -635,6 +635,11 @@ export default function AddPOModal({
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
+  const [orderRefType, setOrderRefType] = useState<'PO' | 'PI'>(() =>
+    initialPoNo && /^PI-\d+$/i.test(initialPoNo.trim()) ? 'PI' : 'PO'
+  );
+  const [isGeneratingPI, setIsGeneratingPI] = useState(false);
+
   const [commonData, setCommonData] = useState({
     poNo: initialPoNo || '',
     poDate: new Date().toISOString().split('T')[0],
@@ -642,6 +647,29 @@ export default function AddPOModal({
     customerName: '',
     consignee: '',
   });
+
+  const handleOrderRefTypeChange = async (type: 'PO' | 'PI') => {
+    setOrderRefType(type);
+    if (errors.poNo) setErrors(prev => ({ ...prev, poNo: '' }));
+    if (type === 'PO') {
+      setCommonData(prev => ({
+        ...prev,
+        poNo: /^PI-\d+$/i.test(prev.poNo.trim()) ? '' : prev.poNo,
+      }));
+      return;
+    }
+
+    setIsGeneratingPI(true);
+    try {
+      const nextPi = await getNextPINumber();
+      setCommonData(prev => ({ ...prev, poNo: nextPi }));
+      setExistingPO(null);
+    } catch (err) {
+      console.error('Failed to generate next PI number:', err);
+    } finally {
+      setIsGeneratingPI(false);
+    }
+  };
 
   const [existingPO, setExistingPO] = useState<ExistingPOInfo | null>(null);
   const [isCheckingPO, setIsCheckingPO] = useState(false);
@@ -990,26 +1018,59 @@ export default function AddPOModal({
               </h3>
 
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                {/* PO Number */}
+                {/* PO / PI Number */}
                 <div className="md:col-span-1">
-                  <label className="block text-xs font-bold text-foreground uppercase tracking-wider mb-1.5">
-                    PO No. <span className="text-red-500">*</span>
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-bold text-foreground uppercase tracking-wider">
+                      {orderRefType === 'PI' ? 'PI No. (Auto)' : 'PO No.'} <span className="text-red-500">*</span>
+                    </label>
+                    <div className="inline-flex rounded-md border border-border bg-muted/60 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOrderRefTypeChange('PO')}
+                        className={cn(
+                          'px-2 py-0.5 text-[10px] font-black rounded transition-all cursor-pointer',
+                          orderRefType === 'PO'
+                            ? 'bg-primary text-primary-foreground shadow-2xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        PO
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOrderRefTypeChange('PI')}
+                        className={cn(
+                          'px-2 py-0.5 text-[10px] font-black rounded transition-all cursor-pointer',
+                          orderRefType === 'PI'
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        PI
+                      </button>
+                    </div>
+                  </div>
                   <div className="relative">
                     <input
                       type="text"
-                      placeholder="e.g. PO-55000089"
+                      readOnly={orderRefType === 'PI'}
+                      placeholder={orderRefType === 'PI' ? 'Generating PI-1...' : 'e.g. PO-55000089'}
                       className={cn(
-                        "w-full px-3 py-2 text-sm rounded-lg border bg-background text-foreground transition-colors font-bold",
+                        "w-full px-3 py-2 text-sm rounded-lg border transition-colors font-bold",
+                        orderRefType === 'PI'
+                          ? "bg-indigo-50/80 text-indigo-800 border-indigo-300 cursor-not-allowed"
+                          : "bg-background text-foreground",
                         errors.poNo ? "border-red-500 ring-1 ring-red-500/20" : "border-input focus:ring-primary/20"
                       )}
                       value={commonData.poNo}
                       onChange={e => {
+                        if (orderRefType === 'PI') return;
                         setCommonData({ ...commonData, poNo: e.target.value });
                         if (errors.poNo) setErrors({ ...errors, poNo: '' });
                       }}
                     />
-                    {isCheckingPO && (
+                    {(isCheckingPO || isGeneratingPI) && (
                       <Loader2 className="w-3.5 h-3.5 animate-spin absolute right-2.5 top-3 text-muted-foreground" />
                     )}
                   </div>

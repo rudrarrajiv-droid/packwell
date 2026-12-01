@@ -1,17 +1,18 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Plus, Search, Download, Trash2, CheckCircle2, Clock, AlertTriangle, 
+import {
+  Plus, Search, Download, Trash2, CheckCircle2, Clock, AlertTriangle,
   Layers, Truck, Sparkles, Filter, X, ChevronRight, FileText, Check, AlertCircle, Eye,
   Lock, Printer
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../contexts/AuthContext';
-import { 
-  getPurchaseOrders, 
-  deletePurchaseOrder, 
-  updatePurchaseOrder, 
-  type PurchaseOrder, 
-  getPurchaseOrderBalance 
+import {
+  getPurchaseOrders,
+  getDeletedPurchaseOrders,
+  deletePurchaseOrder,
+  updatePurchaseOrder,
+  type PurchaseOrder,
+  getPurchaseOrderBalance
 } from '../lib/supabase/purchaseOrderService';
 import { getCustomers } from '../lib/supabase/customerService';
 import { getProducts } from '../lib/supabase/productService';
@@ -134,7 +135,7 @@ export default function PurchaseOrders() {
 
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'ALERTS' | 'COMPLETED'>('RUNNING');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'ALERTS' | 'COMPLETED' | 'DELETED'>('RUNNING');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
 
   // Modals state
@@ -146,11 +147,18 @@ export default function PurchaseOrders() {
   const [printingJobCard, setPrintingJobCard] = useState<any>(null);
   const [deletingPoId, setDeletingPoId] = useState<string | null>(null);
   const [closingPoId, setClosingPoId] = useState<string | null>(null);
+  const [poToDeleteModal, setPoToDeleteModal] = useState<any>(null);
+  const [deleteRemarksInput, setDeleteRemarksInput] = useState('');
 
   // Queries
   const { data: purchaseOrders = [], isLoading } = useQuery({
     queryKey: ['purchaseOrders'],
     queryFn: () => getPurchaseOrders(),
+  });
+
+  const { data: deletedPurchaseOrders = [] } = useQuery({
+    queryKey: ['deletedPurchaseOrders'],
+    queryFn: () => getDeletedPurchaseOrders(),
   });
 
   const { data: customers = [] } = useQuery({
@@ -174,8 +182,8 @@ export default function PurchaseOrders() {
   });
 
   const activeCustomers = useMemo(() => {
-    return customers.filter((c: any) => 
-      c.catalogVersion === '2026_NEW' || 
+    return customers.filter((c: any) =>
+      c.catalogVersion === '2026_NEW' ||
       (!c.isLegacy && c.createdAt && new Date(c.createdAt).getTime() >= new Date('2026-11-26T00:00:00').getTime())
     );
   }, [customers]);
@@ -193,7 +201,7 @@ export default function PurchaseOrders() {
       const product = products.find((p: any) => p.id === po.productId);
 
       // Match Job Card if already generated
-      const matchingJobCard = allJobCards.find((jc: any) => 
+      const matchingJobCard = allJobCards.find((jc: any) =>
         jc.status !== 'DELETED' && !jc.isArchived && !jc.deletedAt && (
           (jc.poId && jc.poId === po.id) ||
           (jc.poNo && po.poNo && jc.poNo.trim().toLowerCase() === po.poNo.trim().toLowerCase())
@@ -240,12 +248,43 @@ export default function PurchaseOrders() {
     return { total, running, overdue, dueSoon, completed, paperShortage };
   }, [enrichedOrders]);
 
+  const enrichedDeletedOrders = useMemo(() => {
+    return deletedPurchaseOrders.map(po => {
+      const balance = 0;
+      const progressPercent = po.orderQty > 0 ? Math.min(100, Math.round(((po.outQty || 0) / po.orderQty) * 100)) : 0;
+      const totalValue = (po.rate || 0) * (po.orderQty || 0);
+      return {
+        ...po,
+        balance,
+        isCompleted: true,
+        isDeleted: true,
+        alert: {
+          isOverdue: false,
+          isDueSoon: false,
+          daysDiff: 0,
+          label: '🗑 DELETED',
+          badgeClass: 'bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30 font-bold'
+        },
+        progressPercent,
+        totalValue,
+        rmStatus: {
+          isGreen: false,
+          label: po.deleteRemarks || 'Deleted',
+          badgeClass: 'bg-muted text-muted-foreground border-border'
+        },
+        product: undefined,
+        jobCard: undefined
+      };
+    });
+  }, [deletedPurchaseOrders]);
+
   // Filtered List
   const filteredOrders = useMemo(() => {
-    return enrichedOrders.filter(po => {
+    const sourceList: any[] = statusFilter === 'DELETED' ? enrichedDeletedOrders : enrichedOrders;
+    return sourceList.filter(po => {
       // 1. Customer Filter
       if (customerFilter !== 'ALL') {
-        const matchesCustomer = po.customerId === customerFilter || 
+        const matchesCustomer = po.customerId === customerFilter ||
           (po.customerName || '').toLowerCase() === customerFilter.toLowerCase();
         if (!matchesCustomer) return false;
       }
@@ -263,13 +302,19 @@ export default function PurchaseOrders() {
         const prodMatch = (po.productName || '').toLowerCase().includes(q);
         const artMatch = (po.artworkNo || '').toLowerCase().includes(q);
         const consigneeMatch = (po.consignee || '').toLowerCase().includes(q);
-        if (!poNoMatch && !custMatch && !prodMatch && !artMatch && !consigneeMatch) {
+        const remarksMatch = (po.deleteRemarks || '').toLowerCase().includes(q);
+        if (!poNoMatch && !custMatch && !prodMatch && !artMatch && !consigneeMatch && !remarksMatch) {
           return false;
         }
       }
 
       return true;
     }).sort((a, b) => {
+      if (statusFilter === 'DELETED') {
+        const tA = a.deletedAt ? new Date(a.deletedAt).getTime() : 0;
+        const tB = b.deletedAt ? new Date(b.deletedAt).getTime() : 0;
+        return tB - tA;
+      }
       // Sort logic: Overdue first -> Due soon -> Running -> Completed
       if (a.isCompleted && !b.isCompleted) return 1;
       if (!a.isCompleted && b.isCompleted) return -1;
@@ -279,7 +324,7 @@ export default function PurchaseOrders() {
       if (!a.alert.isDueSoon && b.alert.isDueSoon) return 1;
       return (a.alert.daysDiff || 0) - (b.alert.daysDiff || 0);
     });
-  }, [enrichedOrders, customerFilter, statusFilter, searchTerm]);
+  }, [enrichedOrders, enrichedDeletedOrders, customerFilter, statusFilter, searchTerm]);
 
   // Actions
   const handleClosePo = async (po: any) => {
@@ -299,24 +344,34 @@ export default function PurchaseOrders() {
     }
   };
 
-  const handleDeletePo = async (po: any) => {
+  const handleDeletePo = (po: any) => {
     if (!po.id) return;
-    const linkedMsg = po.jobCard
-      ? `\n\nLinked Job Card #${po.jobCard.jobCardNo} will also be deleted from Job Cards & Job Costing (P/L) and its reserved reels will be unreserved.`
-      : '';
-    if (!window.confirm(`Are you sure you want to permanently delete PO #${po.poNo}?${linkedMsg}`)) return;
+    setPoToDeleteModal(po);
+    setDeleteRemarksInput('');
+  };
 
-    setDeletingPoId(po.id);
+  const confirmDeletePoWithRemarks = async () => {
+    if (!poToDeleteModal?.id) return;
+    const remarks = deleteRemarksInput.trim();
+    if (!remarks) {
+      alert('Please enter delete remarks so the team knows why this PO/PI was deleted.');
+      return;
+    }
+
+    setDeletingPoId(poToDeleteModal.id);
     try {
-      await deletePurchaseOrder(po.id, user?.name || 'System');
+      await deletePurchaseOrder(poToDeleteModal.id, user?.name || 'System', remarks);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
+        queryClient.invalidateQueries({ queryKey: ['deletedPurchaseOrders'] }),
         queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
         queryClient.invalidateQueries({ queryKey: ['jobCards'] }),
         queryClient.invalidateQueries({ queryKey: ['reels'] }),
         queryClient.invalidateQueries({ queryKey: ['reels-all'] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] }),
       ]);
+      setPoToDeleteModal(null);
+      setDeleteRemarksInput('');
     } catch (err: any) {
       alert('Failed to delete PO: ' + err.message);
     } finally {
@@ -404,7 +459,7 @@ export default function PurchaseOrders() {
       {/* ── KPI Summary Cards ── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
         {/* Total POs */}
-        <div 
+        <div
           onClick={() => setStatusFilter('ALL')}
           className={cn(
             "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
@@ -420,7 +475,7 @@ export default function PurchaseOrders() {
         </div>
 
         {/* Running Orders */}
-        <div 
+        <div
           onClick={() => setStatusFilter('RUNNING')}
           className={cn(
             "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
@@ -436,7 +491,7 @@ export default function PurchaseOrders() {
         </div>
 
         {/* Delivery Alerts */}
-        <div 
+        <div
           onClick={() => setStatusFilter('ALERTS')}
           className={cn(
             "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
@@ -458,7 +513,7 @@ export default function PurchaseOrders() {
         </div>
 
         {/* Completed */}
-        <div 
+        <div
           onClick={() => setStatusFilter('COMPLETED')}
           className={cn(
             "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
@@ -545,6 +600,15 @@ export default function PurchaseOrders() {
           >
             Completed ({kpis.completed})
           </button>
+          <button
+            onClick={() => setStatusFilter('DELETED')}
+            className={cn(
+              "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+              statusFilter === 'DELETED' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
+            )}
+          >
+            Deleted ({deletedPurchaseOrders.length})
+          </button>
         </div>
       </div>
 
@@ -585,7 +649,7 @@ export default function PurchaseOrders() {
               ) : (
                 filteredOrders.map((po, index) => {
                   return (
-                    <tr 
+                    <tr
                       key={po.id || index}
                       className={cn(
                         "hover:bg-muted/30 transition-colors",
@@ -610,7 +674,14 @@ export default function PurchaseOrders() {
 
                       {/* PO No & Date */}
                       <td className="px-3.5 py-2">
-                        <span className="font-bold text-foreground text-sm block">{po.poNo}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-foreground text-sm">{po.poNo}</span>
+                          {(po.orderRefType === 'PI' || (po.poNo || '').toUpperCase().startsWith('PI-')) && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-black rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20">
+                              PI
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[11px] text-muted-foreground block">{po.poDate || '-'}</span>
                       </td>
 
@@ -633,19 +704,34 @@ export default function PurchaseOrders() {
                         </div>
                       </td>
 
-                      {/* Paper RM Status Column — Clickable to Inspect / Resolve */}
+                      {/* Paper RM Status Column — Clickable to Inspect / Resolve (or Delete Remarks if Deleted) */}
                       <td className="px-3.5 py-2 text-center">
-                        <button
-                          onClick={() => setSelectedPoForRM(po)}
-                          className={cn(
-                            "px-2.5 py-1 text-xs rounded-lg border transition-all inline-flex items-center gap-1.5 shadow-2xs hover:scale-105",
-                            po.rmStatus.badgeClass
-                          )}
-                          title="Click to view live paper stock, choose alternate deckle, or record RM purchase order"
-                        >
-                          <Layers className="w-3.5 h-3.5 shrink-0" />
-                          <span>{po.rmStatus.label}</span>
-                        </button>
+                        {po.isDeleted ? (
+                          <div className="text-left max-w-[240px] mx-auto px-2.5 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20">
+                            <span className="block text-[10px] font-bold uppercase text-red-700 dark:text-red-300">
+                              Delete Remarks
+                            </span>
+                            <span className="block text-xs text-foreground break-words">
+                              {po.deleteRemarks || 'No remarks recorded'}
+                            </span>
+                            <span className="block text-[10px] text-muted-foreground mt-0.5">
+                              By {po.deletedBy || 'Admin'}
+                              {po.deletedAt ? ` • ${new Date(po.deletedAt).toLocaleDateString('en-IN')}` : ''}
+                            </span>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => setSelectedPoForRM(po)}
+                            className={cn(
+                              "px-2.5 py-1 text-xs rounded-lg border transition-all inline-flex items-center gap-1.5 shadow-2xs hover:scale-105",
+                              po.rmStatus.badgeClass
+                            )}
+                            title="Click to view live paper stock, choose alternate deckle, or record RM purchase order"
+                          >
+                            <Layers className="w-3.5 h-3.5 shrink-0" />
+                            <span>{po.rmStatus.label}</span>
+                          </button>
+                        )}
                       </td>
 
                       {/* Order Qty & Value */}
@@ -666,7 +752,7 @@ export default function PurchaseOrders() {
                             <span className="text-muted-foreground">{po.progressPercent}%</span>
                           </div>
                           <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
-                            <div 
+                            <div
                               className={cn(
                                 "h-full rounded-full transition-all",
                                 po.progressPercent === 100 ? "bg-emerald-500" : "bg-primary"
@@ -696,71 +782,78 @@ export default function PurchaseOrders() {
 
                       {/* Actions */}
                       <td className="px-3.5 py-2 text-center">
-                        <div className="inline-flex items-center gap-1.5">
-                          {/* STRICT RULE: If Job Card already created -> Direct View, Print & PDF */}
-                          {po.jobCard ? (
-                            <button
-                              onClick={() => setPrintingJobCard(po.jobCard)}
-                              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-all inline-flex items-center gap-1.5 hover:scale-105"
-                              title={`Job Card #${po.jobCard.jobCardNo} is already generated. Click to View, Print & Download PDF.`}
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              <span>JC #{po.jobCard.jobCardNo}</span>
-                            </button>
-                          ) : po.rmStatus.isGreen ? (
-                            <button
-                              onClick={() => setSelectedPoForJobCard(po)}
-                              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105"
-                              title="Generate Job Card against this PO (Paper Status: OK)"
-                            >
-                              <Sparkles className="w-3.5 h-3.5" />
-                              <span>+ Job Card</span>
-                            </button>
-                          ) : (
-                            <button
-                              onClick={() => setSelectedPoForRM(po)}
-                              className="px-2 py-1 text-[11px] font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 border border-red-500/30 transition-all inline-flex items-center gap-1"
-                              title="Job Card LOCKED: Paper is short. Click to select alternate deckle or record RM order to unlock!"
-                            >
-                              <Lock className="w-3 h-3 text-red-600" />
-                              <span>Locked (Paper Short)</span>
-                            </button>
-                          )}
+                        {po.isDeleted ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/10 text-red-700 dark:text-red-300 border border-red-500/20 text-[11px] font-bold">
+                            <Lock className="w-3 h-3" />
+                            Deleted (No. Locked)
+                          </span>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            {/* STRICT RULE: If Job Card already created -> Direct View, Print & PDF */}
+                            {po.jobCard ? (
+                              <button
+                                onClick={() => setPrintingJobCard(po.jobCard)}
+                                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-all inline-flex items-center gap-1.5 hover:scale-105"
+                                title={`Job Card #${po.jobCard.jobCardNo} is already generated. Click to View, Print & Download PDF.`}
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>JC #{po.jobCard.jobCardNo}</span>
+                              </button>
+                            ) : po.rmStatus.isGreen ? (
+                              <button
+                                onClick={() => setSelectedPoForJobCard(po)}
+                                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105"
+                                title="Generate Job Card against this PO (Paper Status: OK)"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                <span>+ Job Card</span>
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => setSelectedPoForRM(po)}
+                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 border border-red-500/30 transition-all inline-flex items-center gap-1"
+                                title="Job Card LOCKED: Paper is short. Click to select alternate deckle or record RM order to unlock!"
+                              >
+                                <Lock className="w-3 h-3 text-red-600" />
+                                <span>Locked (Paper Short)</span>
+                              </button>
+                            )}
 
-                          {/* 1-Click Quick Dispatch */}
-                          <button
-                            onClick={() => setSelectedPoForDispatch(po)}
-                            className="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-all inline-flex items-center gap-1"
-                            title="Quick Dispatch (Auto-syncs to Finished Goods)"
-                          >
-                            <Truck className="w-3.5 h-3.5" />
-                            <span>Dispatch</span>
-                          </button>
-
-                          {/* Close (NIL) */}
-                          {!po.isCompleted && (
+                            {/* 1-Click Quick Dispatch */}
                             <button
-                              onClick={() => handleClosePo(po)}
-                              disabled={closingPoId === po.id}
-                              className="p-1 text-muted-foreground hover:text-amber-600 hover:bg-amber-500/10 rounded transition-colors"
-                              title="Mark PO as Closed / NIL"
+                              onClick={() => setSelectedPoForDispatch(po)}
+                              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-all inline-flex items-center gap-1"
+                              title="Quick Dispatch (Auto-syncs to Finished Goods)"
                             >
-                              <CheckCircle2 className="w-4 h-4" />
+                              <Truck className="w-3.5 h-3.5" />
+                              <span>Dispatch</span>
                             </button>
-                          )}
 
-                          {/* Delete */}
-                          {hasRole('ADMIN') && (
-                            <button
-                              onClick={() => handleDeletePo(po)}
-                              disabled={deletingPoId === po.id}
-                              className="p-1 text-muted-foreground hover:text-red-600 hover:bg-red-500/10 rounded transition-colors"
-                              title="Delete PO"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
+                            {/* Close (NIL) */}
+                            {!po.isCompleted && (
+                              <button
+                                onClick={() => handleClosePo(po)}
+                                disabled={closingPoId === po.id}
+                                className="p-1 text-muted-foreground hover:text-amber-600 hover:bg-amber-500/10 rounded transition-colors"
+                                title="Mark PO as Closed / NIL"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                              </button>
+                            )}
+
+                            {/* Delete */}
+                            {hasRole('ADMIN') && (
+                              <button
+                                onClick={() => handleDeletePo(po)}
+                                disabled={deletingPoId === po.id}
+                                className="p-1 text-muted-foreground hover:text-red-600 hover:bg-red-500/10 rounded transition-colors"
+                                title="Delete PO"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -823,6 +916,65 @@ export default function PurchaseOrders() {
         />
       )}
 
+      {/* Delete PO/PI Remarks Modal */}
+      {poToDeleteModal && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-red-500/10 text-red-600 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-foreground">
+                  Delete {poToDeleteModal.orderRefType === 'PI' || (poToDeleteModal.poNo || '').toUpperCase().startsWith('PI-') ? 'PI' : 'PO'} #{poToDeleteModal.poNo}?
+                </h3>
+                <p className="text-xs text-muted-foreground mt-1">
+                  This record will move to the <b>Deleted</b> tab with your remarks, and its number will never be reused.
+                  {poToDeleteModal.jobCard && (
+                    <span className="block text-red-600 dark:text-red-400 font-semibold mt-1">
+                      Linked Job Card #{poToDeleteModal.jobCard.jobCardNo} will also be deleted from Job Cards &amp; Job Costing (P/L) and its reserved reels will be unreserved.
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-foreground mb-1.5">
+                Delete Remarks <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                value={deleteRemarksInput}
+                onChange={(e) => setDeleteRemarksInput(e.target.value)}
+                placeholder="Reason for deleting (e.g., Customer cancelled order, wrong rate entered)..."
+                className="w-full px-3 py-2 text-sm bg-background border border-input rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/40"
+                autoFocus
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => { setPoToDeleteModal(null); setDeleteRemarksInput(''); }}
+                disabled={deletingPoId === poToDeleteModal.id}
+                className="px-4 py-2 text-xs font-semibold border border-border rounded-lg hover:bg-muted transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeletePoWithRemarks}
+                disabled={deletingPoId === poToDeleteModal.id}
+                className="px-4 py-2 text-xs font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow transition-colors disabled:opacity-50"
+              >
+                {deletingPoId === poToDeleteModal.id ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 1-Click Job Card Modal */}
       {selectedPoForJobCard && (
         <JobCardModal
@@ -832,10 +984,14 @@ export default function PurchaseOrders() {
             setSelectedPoForJobCard(null);
             queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
             queryClient.invalidateQueries({ queryKey: ['jobcards'] });
+            queryClient.invalidateQueries({ queryKey: ['jobCards'] });
+            queryClient.invalidateQueries({ queryKey: ['reels'] });
+            queryClient.invalidateQueries({ queryKey: ['reels-all'] });
+            queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] });
 
-            // Step 4: After creating Job Card, prompt for paper allocation and then print/PDF
+            // Single-Pass Flow: Reel allocation already completed inside JobCardModal Step 2 -> go straight to Print / PDF preview
             if (createdJobCard) {
-              setAllocatingJobCard(createdJobCard);
+              setPrintingJobCard(createdJobCard);
             }
           }}
         />
@@ -844,7 +1000,7 @@ export default function PurchaseOrders() {
       {/* Step 4: Direct Paper Reel Allocation Wizard */}
       {allocatingJobCard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 sm:p-6 overflow-auto animate-fade-in">
-          <ReelAllocationWizard 
+          <ReelAllocationWizard
             jobCard={allocatingJobCard}
             isAdmin={hasRole('ADMIN')}
             onBack={() => {
@@ -910,30 +1066,30 @@ export default function PurchaseOrders() {
               </p>
             </div>
             <div className="flex items-center gap-2.5">
-              <button 
-                onClick={handleDownloadPDF} 
+              <button
+                onClick={handleDownloadPDF}
                 disabled={isGeneratingPdf}
                 className="px-4 py-2 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-all disabled:opacity-50"
               >
                 <Download className="w-4 h-4" />
                 {isGeneratingPdf ? 'Generating PDF...' : 'Download PDF'}
               </button>
-              <button 
-                onClick={() => window.print()} 
+              <button
+                onClick={() => window.print()}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-all"
               >
                 <Printer className="w-4 h-4" />
                 Print Job Card
               </button>
-              <button 
-                onClick={() => setPrintingJobCard(null)} 
+              <button
+                onClick={() => setPrintingJobCard(null)}
                 className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-bold transition-all"
               >
                 Close Preview
               </button>
             </div>
           </div>
-          
+
           <div className="flex-1 p-6 overflow-y-auto flex justify-center pb-16 no-print-bg print:p-0 print:m-0 print:overflow-visible print:block print:h-auto">
             <div className="bg-white text-black shadow-2xl rounded-lg overflow-hidden max-w-[210mm] w-full p-4 print:shadow-none print:m-0 print:p-0">
               <PrintableJobCard jobCard={printingJobCard} />

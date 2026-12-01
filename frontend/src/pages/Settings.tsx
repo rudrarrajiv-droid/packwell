@@ -13,6 +13,7 @@ import {
   Calendar,
   CheckCircle2,
   Sparkles,
+  Shield,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { getActiveSessions, deleteAllOtherSessions, type UserSession } from '../lib/supabase/userSessionService';
@@ -23,11 +24,18 @@ import { CONFIGURED_USERS } from '../lib/auth/users';
 import { downloadCompleteMonthlyBackup, formatMonthTitle } from '../lib/monthlyBackupService';
 import * as xlsx from 'xlsx';
 import CashLedgerAdminSettings from './CashLedgerAdminSettings';
+import { useAdminControls } from '../hooks/useAdminControls';
 
 type BackupTarget = 'products' | 'reels';
 
 export default function Settings() {
   const { hasRole, user, sessionId } = useAuth();
+  const {
+    allowDirectJobCardCreate,
+    allowJobCardSpecCorrection,
+    saveControls,
+    isSavingControls,
+  } = useAdminControls();
   const [isExporting, setIsExporting] = useState<string | null>(null);
   const [importTarget, setImportTarget] = useState<BackupTarget>('products');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -624,6 +632,102 @@ export default function Settings() {
             )}
           </div>
         </section>
+        )}
+
+        {/* Admin System Controls (Secret Switches) */}
+        {hasRole('ADMIN') && (
+          <section className="bg-card border border-border shadow-sm rounded-xl overflow-hidden mt-6">
+            <div className="p-5 border-b border-border flex items-center justify-between bg-muted/20">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-amber-500/10 text-amber-600">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-foreground">Admin System Controls</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Restricted workflow switches (Admin only). Disabled by default for standard staff.
+                  </p>
+                </div>
+              </div>
+              {isSavingControls && (
+                <span className="text-xs font-medium text-amber-600">Saving...</span>
+              )}
+            </div>
+
+            <div className="p-5 divide-y divide-border space-y-4">
+              {/* Switch 1: Direct Job Card Creation */}
+              <div className="flex items-center justify-between gap-4 pt-1">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Allow Direct Job Card Creation on Job Cards Sheet
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    When OFF (default), Job Cards can only be created from Purchase Orders after Paper RM Status is green. Turn ON temporarily to unlock "+ Create Job Card" in Job Cards.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowDirectJobCardCreate}
+                  disabled={isSavingControls}
+                  onClick={() =>
+                    saveControls({
+                      nextControls: {
+                        allowDirectJobCardCreate: !allowDirectJobCardCreate,
+                        allowJobCardSpecCorrection,
+                      },
+                      user: user?.name || 'Admin',
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
+                    allowDirectJobCardCreate ? 'bg-emerald-600' : 'bg-muted-foreground/30'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${
+                      allowDirectJobCardCreate ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Switch 2: Historical Job Card Correction Mode */}
+              <div className="flex items-center justify-between gap-4 pt-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Allow Job Card Qty &amp; Paper Spec Correction Mode
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    When ON, Admin sees an isolated Correction button on Job Cards to fix past Job Card Qty, UPS, Reel/Cut size, and Layer GSM/BF/Paper Type without affecting Master Data, POs, or other Job Cards.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowJobCardSpecCorrection}
+                  disabled={isSavingControls}
+                  onClick={() =>
+                    saveControls({
+                      nextControls: {
+                        allowDirectJobCardCreate,
+                        allowJobCardSpecCorrection: !allowJobCardSpecCorrection,
+                      },
+                      user: user?.name || 'Admin',
+                    })
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none disabled:opacity-50 ${
+                    allowJobCardSpecCorrection ? 'bg-emerald-600' : 'bg-muted-foreground/30'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${
+                      allowJobCardSpecCorrection ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </section>
         )}
 
         {/* Developer / Admin Section */}

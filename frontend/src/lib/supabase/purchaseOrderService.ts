@@ -18,19 +18,22 @@ export interface PurchaseOrder {
   orderQty: number;
   inQty: number;
   outQty: number;
-  status: 'OPEN' | 'PARTIAL' | 'CLOSED' | 'CANCELLED';
+  status: 'OPEN' | 'PARTIAL' | 'CLOSED' | 'CANCELLED' | 'DELETED';
   history?: unknown;
   createdAt?: string | null;
   updatedAt?: string | null;
   createdBy?: string | null;
   updatedBy?: string | null;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deleteRemarks?: string | null;
   isArchived: boolean;
   raw_data?: Record<string, any> | null;
   rawData?: Record<string, any> | null;
 }
 
 export const getPurchaseOrderBalance = (po: PurchaseOrder): number => {
-  if (po.status === 'CLOSED' || po.status === 'CANCELLED') return 0;
+  if (po.status === 'CLOSED' || po.status === 'CANCELLED' || po.status === 'DELETED') return 0;
   const bal = po.orderQty + (po.inQty || 0) - (po.outQty || 0);
   return bal < 0 ? 0 : bal;
 };
@@ -196,6 +199,9 @@ function mapPurchaseOrderRow(row: PurchaseOrderRow): PurchaseOrder {
     updatedBy: row.updated_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    deletedAt: rawData.deletedAt ?? null,
+    deletedBy: rawData.deletedBy ?? null,
+    deleteRemarks: rawData.deleteRemarks ?? null,
     raw_data: rawData,
     rawData: rawData,
   };
@@ -301,7 +307,8 @@ export const getPurchaseOrders = async (): Promise<PurchaseOrder[]> => {
   const { data, error } = await supabase
     .from('purchase_orders')
     .select(PURCHASE_ORDER_SELECT_COLUMNS)
-    .eq('is_archived', false);
+    .eq('is_archived', false)
+    .neq('status', 'DELETED');
 
   if (error) {
     console.error('Error fetching purchase orders:', error);
@@ -309,6 +316,53 @@ export const getPurchaseOrders = async (): Promise<PurchaseOrder[]> => {
   }
 
   return (data || []).map((row) => mapPurchaseOrderRow(row as unknown as PurchaseOrderRow));
+};
+
+export const getDeletedPurchaseOrders = async (): Promise<PurchaseOrder[]> => {
+  const { data, error } = await supabase
+    .from('purchase_orders')
+    .select(PURCHASE_ORDER_SELECT_COLUMNS)
+    .eq('status', 'DELETED')
+    .order('updated_at', { ascending: false, nullsFirst: false });
+
+  if (error) {
+    console.error('Error fetching deleted purchase orders:', error);
+    throw error;
+  }
+
+  return (data || []).map((row) => mapPurchaseOrderRow(row as unknown as PurchaseOrderRow));
+};
+
+/**
+ * Generates the next sequential PI number (PI-1, PI-2, PI-3...) across ALL purchase orders
+ * (including deleted ones) so deleted PI numbers are never reused.
+ */
+export const getNextPINumber = async (): Promise<string> => {
+  const [{ data: poRows, error: poErr }, { data: jcRows }] = await Promise.all([
+    supabase.from('purchase_orders').select('po_no').ilike('po_no', 'PI-%'),
+    supabase.from('job_cards').select('po_no').ilike('po_no', 'PI-%'),
+  ]);
+
+  if (poErr) {
+    console.error('Error fetching PI numbers:', poErr);
+  }
+
+  let maxNum = 0;
+  const extractMax = (rows: any[] | null | undefined) => {
+    for (const r of rows || []) {
+      const val = String(r.po_no || '').trim();
+      const m = val.match(/^PI-(\d+)$/i);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+  };
+
+  extractMax(poRows);
+  extractMax(jcRows);
+
+  return `PI-${maxNum + 1}`;
 };
 
 export const getAllPOTransactions = async (): Promise<POTransaction[]> => {
@@ -731,13 +785,22 @@ export const updatePurchaseOrder = async (
   return true;
 };
 
-export const deletePurchaseOrder = async (id: string, user: string): Promise<boolean> => {
-  // 1. Fetch PO details so we can safely locate all linked Job Cards
-  const { data: poRow } = await supabase
+export const deletePurchaseOrder = async (
+  id: string,
+  user: string,
+  remarks: string = ''
+): Promise<boolean> => {
+  // 1. Fetch PO details so we can safely locate all linked Job Cards & preserve raw_data
+  const { data: poRow, error: poFetchErr } = await supabase
     .from('purchase_orders')
-    .select('firestore_document_id, po_no, customer_name')
+    .select(PURCHASE_ORDER_SELECT_COLUMNS)
     .eq('firestore_document_id', id)
     .maybeSingle();
+
+  if (poFetchErr) {
+    console.error('Error loading PO before delete:', poFetchErr);
+    throw poFetchErr;
+  }
 
   // 2. Find any non-deleted Job Cards linked to this PO (by po_id_raw, or safe po_no+customer_name fallback if po_id_raw is null)
   const linkedJobCardIds = new Map<string, string>();
@@ -758,8 +821,9 @@ export const deletePurchaseOrder = async (id: string, user: string): Promise<boo
     }
   }
 
-  const poNoTrimmed = (poRow?.po_no || '').trim();
-  const customerTrimmed = (poRow?.customer_name || '').trim();
+  const typedPoRow = poRow as any;
+  const poNoTrimmed = (typedPoRow?.po_no || '').trim();
+  const customerTrimmed = (typedPoRow?.customer_name || '').trim();
   if (poNoTrimmed) {
     const { data: byPoNoJCs } = await supabase
       .from('job_cards')
@@ -782,25 +846,60 @@ export const deletePurchaseOrder = async (id: string, user: string): Promise<boo
     deletedJcNos.push(jcNo);
   }
 
-  // 4. Delete the Purchase Order
+  // 4. Soft-delete Purchase Order (preserves PO/PI number so deleted PI numbers are never reused, and stores remarks)
+  const now = new Date().toISOString();
+  const cleanRemarks = remarks.trim() || 'Deleted by Admin';
+  const prevRawData = ((poRow as any)?.raw_data || {}) as Record<string, any>;
+  const existingHistory = Array.isArray((poRow as any)?.history) ? (poRow as any).history : [];
+  const nextHistory = [
+    ...existingHistory,
+    {
+      action: 'DELETED',
+      by: user || 'System',
+      at: now,
+      remarks: cleanRemarks,
+      deletedJobCards: deletedJcNos,
+    },
+  ];
+
+  const nextRawData = {
+    ...prevRawData,
+    status: 'DELETED',
+    isArchived: true,
+    deletedAt: now,
+    deletedBy: user || 'System',
+    deleteRemarks: cleanRemarks,
+    deletedJobCards: deletedJcNos,
+    updatedAt: now,
+    updatedBy: user || 'System',
+    history: nextHistory,
+  };
+
   const { error } = await supabase
     .from('purchase_orders')
-    .delete()
+    .update({
+      status: 'DELETED',
+      is_archived: true,
+      history: nextHistory,
+      updated_at: now,
+      updated_by: user || 'System',
+      raw_data: nextRawData,
+    })
     .eq('firestore_document_id', id);
 
   if (error) {
-    console.error('Error deleting purchase order:', error);
+    console.error('Error soft-deleting purchase order:', error);
     throw error;
   }
 
   await logActivity({
     user,
-    action: `Deleted Purchase Order (ID: ${id})`,
+    action: `Deleted Purchase Order (${poNoTrimmed || id})`,
     entity: 'purchaseOrders',
     referenceId: id,
     details: deletedJcNos.length > 0
-      ? `Deleted PO ${poNoTrimmed || id} along with linked Job Card(s): ${deletedJcNos.join(', ')}`
-      : `Deleted PO ${poNoTrimmed || id}`,
+      ? `Deleted PO/PI ${poNoTrimmed || id} (Remarks: ${cleanRemarks}) along with linked Job Card(s): ${deletedJcNos.join(', ')}`
+      : `Deleted PO/PI ${poNoTrimmed || id} (Remarks: ${cleanRemarks})`,
   });
 
   return true;

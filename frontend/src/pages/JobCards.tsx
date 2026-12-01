@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, CheckCircle2, CircleDashed, FileText, X, Edit, Printer, AlertTriangle, Layers, Play, Trash2, AlertCircle, Calculator, Users } from 'lucide-react';
+import { Plus, Search, CheckCircle2, CircleDashed, FileText, X, Edit, Printer, AlertTriangle, Layers, Play, Trash2, AlertCircle, Calculator, Users, Wrench } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { cn } from '../lib/utils';
 import { getAllJobCards, getNextJobCardNumber, updateJobCard, executeJobCardTransaction, deleteJobCardSoft, parseJobCardSerial, formatJobCardDateSuffix } from '../lib/supabase/jobCardService';
@@ -18,6 +18,8 @@ import ReelAllocationWizard from './job-cards/ReelAllocationWizard';
 import ExportButtons from '../components/ExportButtons';
 import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../lib/corrugationUtils';
 import { ProductModal, CustomerModal } from './MasterData';
+import { useAdminControls } from '../hooks/useAdminControls';
+import JobCardCorrectionModal from './job-cards/JobCardCorrectionModal';
 
 export const isJobCardAllocationComplete = (jc: any) => {
   if (!jc || !jc.productSnapshot || !jc.productSnapshot.layers) return false;
@@ -64,8 +66,10 @@ function ValidationDialog({ isOpen, onClose }: { isOpen: boolean, onClose: () =>
 
 export default function JobCards() {
   const { user, hasRole } = useAuth();
+  const { allowDirectJobCardCreate, allowJobCardSpecCorrection } = useAdminControls();
   const queryClient = useQueryClient();
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [correctingJobCard, setCorrectingJobCard] = useState<any>(null);
   const [editingJobCard, setEditingJobCard] = useState<any>(null);
   const [printingJobCard, setPrintingJobCard] = useState<any>(null);
   const [allocatingJobCard, setAllocatingJobCard] = useState<any>(null);
@@ -296,13 +300,15 @@ export default function JobCards() {
                 {showDeleted ? 'Hide Deleted' : 'Show Deleted'}
               </button>
             )}
-            <button 
-              onClick={() => { setEditingJobCard(null); setIsFormOpen(true); }}
-              className="bg-primary text-primary-foreground px-4 py-2 flex items-center text-sm font-medium rounded-md shadow hover:bg-primary/90 transition-colors"
-            >
-              <Plus className="w-4 h-4 mr-2" />
-              Create Job Card
-            </button>
+            {allowDirectJobCardCreate && (
+              <button 
+                onClick={() => { setEditingJobCard(null); setIsFormOpen(true); }}
+                className="bg-primary text-primary-foreground px-4 py-2 flex items-center text-sm font-medium rounded-md shadow hover:bg-primary/90 transition-colors"
+              >
+                <Plus className="w-4 h-4 mr-2" />
+                Create Job Card
+              </button>
+            )}
           </div>
         </div>
 
@@ -468,6 +474,15 @@ export default function JobCards() {
                           >
                             <Edit className="w-4 h-4" />
                           </button>
+                          {hasRole('ADMIN') && allowJobCardSpecCorrection && jc.status !== 'DELETED' && (
+                            <button
+                              onClick={() => setCorrectingJobCard(jc)}
+                              className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-md border border-transparent hover:border-amber-200 transition-colors"
+                              title="Admin Correction (Qty / Specs / UPS)"
+                            >
+                              <Wrench className="w-4 h-4" />
+                            </button>
+                          )}
                           {(jc.status !== 'PENDING' || hasRole('ADMIN')) && (
                           <button 
                             onClick={() => {
@@ -529,7 +544,7 @@ export default function JobCards() {
         </div>
       </div>
 
-      {isFormOpen && (
+      {isFormOpen && (editingJobCard || allowDirectJobCardCreate) && (
         <JobCardModal 
           initialData={editingJobCard}
           onValidationFailed={() => setShowValidationDialog(true)}
@@ -544,6 +559,20 @@ export default function JobCards() {
                setIssuingJobCard(createdJobCard);
             }
           }} 
+        />
+      )}
+
+      {correctingJobCard && (
+        <JobCardCorrectionModal
+          jobCard={correctingJobCard}
+          onClose={() => setCorrectingJobCard(null)}
+          onSuccess={() => {
+            setCorrectingJobCard(null);
+            refetchCards();
+            queryClient.invalidateQueries({ queryKey: ['jobcards'] });
+            queryClient.invalidateQueries({ queryKey: ['jobCards'] });
+            queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] });
+          }}
         />
       )}
 
