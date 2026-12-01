@@ -49,7 +49,7 @@ export interface MillOrderLayerResolution {
 
 export interface PORMStatusResult {
   isGreen: boolean;
-  statusType: 'IN_STOCK' | 'ALTERNATE_DECKLE' | 'RM_ORDERED' | 'SHORTAGE' | 'NO_SPEC';
+  statusType: 'IN_STOCK' | 'REELS_ALLOCATED' | 'ALTERNATE_DECKLE' | 'RM_ORDERED' | 'SHORTAGE' | 'NO_SPEC';
   label: string;
   badgeClass: string;
   layers: LayerRequirement[];
@@ -58,10 +58,34 @@ export interface PORMStatusResult {
   resolution?: any;
 }
 
+const getJobCardLayerAllocatedKg = (jcLayers: any[], idx: number, layerName: string): { hasAlloc: boolean; allocatedKg: number; allocReels: any[] } => {
+  if (!Array.isArray(jcLayers) || jcLayers.length === 0) {
+    return { hasAlloc: false, allocatedKg: 0, allocReels: [] };
+  }
+  const jcLayer = jcLayers[idx] || jcLayers.find((l: any) => (l.layerName || '').toLowerCase() === layerName.toLowerCase());
+  if (!jcLayer) {
+    return { hasAlloc: false, allocatedKg: 0, allocReels: [] };
+  }
+  if (Array.isArray(jcLayer.allocatedReels) && jcLayer.allocatedReels.length > 0) {
+    const sum = jcLayer.allocatedReels.reduce((s: number, r: any) => s + (Number(r.allocatedWeight) || 0), 0);
+    return { hasAlloc: sum > 0, allocatedKg: sum, allocReels: jcLayer.allocatedReels };
+  }
+  if (jcLayer.allocatedReelNumber && Number(jcLayer.allocatedReelWeight) > 0) {
+    const wt = Number(jcLayer.allocatedReelWeight) || 0;
+    return {
+      hasAlloc: true,
+      allocatedKg: wt,
+      allocReels: [{ reelNumber: jcLayer.allocatedReelNumber, allocatedWeight: wt }],
+    };
+  }
+  return { hasAlloc: false, allocatedKg: 0, allocReels: [] };
+};
+
 export function computePORMStatus(
   po: any,
   product: any,
-  reels: any[]
+  reels: any[],
+  jobCard?: any
 ): PORMStatusResult {
   // If no product or orderQty <= 0
   const orderQty = Number(po.orderQty) || 0;
@@ -81,6 +105,8 @@ export function computePORMStatus(
   const reelSize = Number(product.reelSize) || 0;
   const cutSize = Number(product.cutSize) || 0;
   const totalLayers = product.layers.length;
+  const jcLayers = Array.isArray(jobCard?.productSnapshot?.layers) ? jobCard.productSnapshot.layers : [];
+  const isJobCardCompleted = String(jobCard?.status || '').toUpperCase() === 'COMPLETED';
 
   const virtualReels = (reels || []).map((r: any) => ({
     ...r,
@@ -140,6 +166,29 @@ export function computePORMStatus(
 
     const noOfPaper = Math.ceil(orderQty / ups);
     const requiredKg = calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, { layerName }, idx);
+
+    // If a Job Card is already created for this PO and reels are already allocated for this layer (or JC is COMPLETED),
+    // treat those reserved/allocated reels as fulfilling this PO's paper requirement so it never shows as Shortage.
+    const jcAlloc = getJobCardLayerAllocatedKg(jcLayers, idx, layerName);
+    if (isJobCardCompleted || (jcAlloc.hasAlloc && jcAlloc.allocatedKg >= requiredKg - 0.5)) {
+      const fulfilledKg = jcAlloc.hasAlloc ? jcAlloc.allocatedKg : requiredKg;
+      return {
+        layerIndex: idx,
+        layerName,
+        standDescription,
+        paperType,
+        bf,
+        gsm,
+        reelSize,
+        unit: 'Kg',
+        requiredKg: Math.round(requiredKg * 100) / 100,
+        availableKg: Math.round(fulfilledKg * 100) / 100,
+        shortKg: 0,
+        isOk: true,
+        status: 'OK' as const,
+        candidateReels: jcAlloc.allocReels,
+      };
+    }
 
     // Partner stand restrictions
     const partnerIndices = getConcurrentPartnerIndices(idx, totalLayers);
@@ -230,6 +279,27 @@ export function computePORMStatus(
 
   const hasShortage = layerResults.some(l => !l.isOk);
   const allOk = layerResults.length > 0 && !hasShortage;
+
+  // If a linked Job Card has all paper layers already allocated/reserved (or completed), show green Allocated status
+  const allLayersAllocatedOnJC =
+    Boolean(jobCard) &&
+    layerResults.length > 0 &&
+    !hasShortage &&
+    (isJobCardCompleted ||
+      (!jobCard.reelAllocationSkipped &&
+        layerResults.every((l) => getJobCardLayerAllocatedKg(jcLayers, l.layerIndex, l.layerName).hasAlloc)));
+
+  if (allLayersAllocatedOnJC) {
+    return {
+      isGreen: true,
+      statusType: 'REELS_ALLOCATED',
+      label: `✅ Reels Allocated (JC #${jobCard.jobCardNo || ''})`,
+      badgeClass: 'bg-emerald-600 text-white font-bold border-emerald-700 shadow-2xs',
+      layers: layerResults,
+      hasShortage: false,
+      allOk: true,
+    };
+  }
 
   // Check if manually resolved via Option 2 (Alternate Deckle), Option 3 (RM Ordered), or Combined
   const resolution = po?.raw_data?.rmResolution || po?.rawData?.rmResolution;

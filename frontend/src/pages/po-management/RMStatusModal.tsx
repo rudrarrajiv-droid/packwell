@@ -61,7 +61,7 @@ export default function RMStatusModal({ po, onClose, onSuccess }: RMStatusModalP
 
   // Compute live stock status
   const rmStatus = useMemo(() => {
-    return computePORMStatus(po, product, reels);
+    return computePORMStatus(po, product, reels, (po as any).jobCard);
   }, [po, product, reels]);
 
   const baseReelSize = Number(product?.reelSize) || 0;

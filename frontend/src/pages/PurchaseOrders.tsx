@@ -192,9 +192,6 @@ export default function PurchaseOrders() {
       // Match product
       const product = products.find((p: any) => p.id === po.productId);
 
-      // Compute live RM paper availability + 3 alternate resolution options
-      const rmStatus = computePORMStatus(po, product, reels);
-
       // Match Job Card if already generated
       const matchingJobCard = allJobCards.find((jc: any) => 
         jc.status !== 'DELETED' && !jc.isArchived && !jc.deletedAt && (
@@ -202,6 +199,9 @@ export default function PurchaseOrders() {
           (jc.poNo && po.poNo && jc.poNo.trim().toLowerCase() === po.poNo.trim().toLowerCase())
         )
       );
+
+      // Compute live RM paper availability + linked Job Card allocation + 3 alternate resolution options
+      const rmStatus = computePORMStatus(po, product, reels, matchingJobCard);
 
       return {
         ...po,
