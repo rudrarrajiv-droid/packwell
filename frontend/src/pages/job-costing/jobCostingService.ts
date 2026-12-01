@@ -260,6 +260,7 @@ export const calculateFullJobCosting = (
     | 'jobCardId'
     | 'jobCardNo'
     | 'jobCardDate'
+    | 'dprDate'
     | 'jobName'
     | 'productId'
     | 'customerId'
@@ -537,6 +538,7 @@ export const buildJobCostingData = (
       jobCardNo: jobCard.jobCardNo || 'N/A',
       jobCardDate:
         jobCard.targetDate || (jobCard.createdAt ? String(jobCard.createdAt).slice(0, 10) : ''),
+      dprDate: saved?.dprDate ?? null,
       jobName: jobCard.productName || snapshot.itemName || 'Unnamed Job',
       productId: jobCard.productId ?? null,
       customerId: jobCard.customerId ?? null,

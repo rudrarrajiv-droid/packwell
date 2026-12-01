@@ -25,6 +25,7 @@ export interface JobCostingData {
   jobCardId: string;
   jobCardNo: string;
   jobCardDate: string;
+  dprDate?: string | null; // Effective DPR / machine run date (determines month in P/L)
   jobName: string;
   productId?: string | null;
   customerId?: string | null;

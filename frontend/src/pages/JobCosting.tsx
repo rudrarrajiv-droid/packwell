@@ -303,13 +303,22 @@ export default function JobCosting() {
       );
   }, [jobCards, reels, finishGoods, products, purchaseOrders, standardRate]);
 
-  // 5. Filter by Month / Date Range + Search (used for accurate filter button counts)
+  // 5. Filter by Month / Date Range + Carry Forward (Pending DPR only) + Search
   const periodRows = useMemo(() => {
     return costingRows.filter((item) => {
+      const hasDpr = item.layers.some((l) => l.dprWeight !== null);
+
       if (!isAllPeriod) {
-        const itemDate = parseDateToIso(item.jobCardDate);
-        if (fromDate && (!itemDate || itemDate < fromDate)) return false;
-        if (toDate && (!itemDate || itemDate > toDate)) return false;
+        if (hasDpr) {
+          // Once DPR is filled (Profit, Loss, Pending Manf Qty): belongs strictly to its DPR Date's month/range (no carry forward)
+          const effectiveDate = parseDateToIso(item.dprDate || item.jobCardDate);
+          if (fromDate && (!effectiveDate || effectiveDate < fromDate)) return false;
+          if (toDate && (!effectiveDate || effectiveDate > toDate)) return false;
+        } else {
+          // Pending DPR ONLY: Carry forward from earlier months into current/later month (<= toDate)
+          const jcDate = parseDateToIso(item.jobCardDate);
+          if (toDate && (!jcDate || jcDate > toDate)) return false;
+        }
       }
 
       if (search.trim()) {
@@ -465,31 +474,35 @@ export default function JobCosting() {
   };
 
   const handleExportExcel = () => {
-    const exportData = sortedRows.map((r) => ({
-      'Job Card No': r.jobCardNo,
-      'Job Card Date': r.jobCardDate,
-      Customer: r.customerName || '',
-      'Job Name': r.jobName,
-      'Order Box Qty': r.orderBoxQty,
-      'Manufactured Box Qty': r.manfBoxQty ?? 'Pending',
-      'Sale Rate (₹/Box)': r.saleRatePerBox ?? 'Pending',
-      'Total Sale Value (₹)': r.totalSaleValue ?? 'Pending',
-      'Actual DPR Weight (Kg)': r.totalDprWeight,
-      'Paper Cost (DPR Value) (₹)': r.totalDprValue,
-      'Conv. Rate Used (₹/Kg)': r.conversionRateUsed,
-      'Conversion Cost (₹)': r.conversionCost,
-      'Base Cost (Paper + Conv.) (₹)': r.baseManufacturingCost,
-      '5% Margin (₹)': r.scrapAmount,
-      'Total Mfg Cost (₹)': r.totalManufacturingCost,
-      'Actual Net P/L (₹)': r.netProfitLoss !== null ? r.netProfitLoss : getPendingLabel(r),
-      Status:
-        r.netProfitLoss === null
-          ? getPendingLabel(r)
-          : r.netProfitLoss >= 0
-            ? 'PROFIT'
-            : 'LOSS',
-      'Loss / Profit Reason (Remarks)': r.notes || '',
-    }));
+    const exportData = sortedRows.map((r) => {
+      const hasDpr = r.layers.some((l) => l.dprWeight !== null);
+      return {
+        'Job Card No': r.jobCardNo,
+        'Job Card Date': r.jobCardDate,
+        'DPR Date': r.dprDate || (hasDpr ? r.jobCardDate : 'Pending DPR'),
+        Customer: r.customerName || '',
+        'Job Name': r.jobName,
+        'Order Box Qty': r.orderBoxQty,
+        'Manufactured Box Qty': r.manfBoxQty ?? 'Pending',
+        'Sale Rate (₹/Box)': r.saleRatePerBox ?? 'Pending',
+        'Total Sale Value (₹)': r.totalSaleValue ?? 'Pending',
+        'Actual DPR Weight (Kg)': r.totalDprWeight,
+        'Paper Cost (DPR Value) (₹)': r.totalDprValue,
+        'Conv. Rate Used (₹/Kg)': r.conversionRateUsed,
+        'Conversion Cost (₹)': r.conversionCost,
+        'Base Cost (Paper + Conv.) (₹)': r.baseManufacturingCost,
+        '5% Margin (₹)': r.scrapAmount,
+        'Total Mfg Cost (₹)': r.totalManufacturingCost,
+        'Actual Net P/L (₹)': r.netProfitLoss !== null ? r.netProfitLoss : getPendingLabel(r),
+        Status:
+          r.netProfitLoss === null
+            ? getPendingLabel(r)
+            : r.netProfitLoss >= 0
+              ? 'PROFIT'
+              : 'LOSS',
+        'Loss / Profit Reason (Remarks)': r.notes || '',
+      };
+    });
 
     const safeLabel = periodLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '');
     exportToExcel(exportData, `Job_Full_Costing_Report_${safeLabel}`);
@@ -885,7 +898,26 @@ export default function JobCosting() {
 
                       {/* 2. Date */}
                       <td className="py-3.5 px-4 font-medium text-muted-foreground">
-                        {row.jobCardDate || '—'}
+                        {(() => {
+                          const jcIso = parseDateToIso(row.jobCardDate);
+                          const isCarryFwd = !hasDpr && !isAllPeriod && Boolean(fromDate && jcIso && jcIso < fromDate);
+                          const displayDate = hasDpr ? (row.dprDate || row.jobCardDate) : row.jobCardDate;
+                          return (
+                            <div>
+                              <span className="font-semibold text-foreground">{displayDate || '—'}</span>
+                              {isCarryFwd && (
+                                <span className="block mt-0.5 w-fit px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-black uppercase tracking-wide">
+                                  Carry Fwd
+                                </span>
+                              )}
+                              {hasDpr && row.dprDate && row.dprDate !== row.jobCardDate && (
+                                <span className="block text-[10px] text-muted-foreground font-medium mt-0.5">
+                                  JC: {row.jobCardDate}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 3. Job Name */}

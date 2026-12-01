@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   X, Save, Printer, Share2, TrendingUp, TrendingDown,
   AlertTriangle, CheckCircle2, Layers, Box, Calculator,
-  Sparkles, RefreshCw, Gauge, UploadCloud, Lock, FileText
+  Sparkles, RefreshCw, Gauge, UploadCloud, Lock, FileText, Calendar
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { JobCostingData, JobCostingLayer, SaleRateSource } from './jobCostingTypes';
@@ -36,6 +36,14 @@ const SOURCE_BADGE: Record<SaleRateSource, { label: string; cls: string }> = {
   NONE: { label: 'Rate Missing — Enter Manually', cls: 'bg-rose-100 text-rose-800 border-rose-300' },
 };
 
+const getTodayLocalIso = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
 export default function JobCostingDetailModal({
   initialData,
   isOpen,
@@ -47,7 +55,14 @@ export default function JobCostingDetailModal({
 }: JobCostingDetailModalProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
+  const resolveDefaultDprDate = (d: JobCostingData): string => {
+    if (d.dprDate) return d.dprDate;
+    const hadDpr = d.layers.some((l) => l.dprWeight !== null);
+    return hadDpr ? (d.jobCardDate || getTodayLocalIso()) : getTodayLocalIso();
+  };
+
   const [data, setData] = useState<JobCostingData>(initialData);
+  const [dprDateInput, setDprDateInput] = useState<string>(() => resolveDefaultDprDate(initialData));
   const [convRateInput, setConvRateInput] = useState<string>(String(initialData.conversionRateUsed));
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingMaster, setIsSyncingMaster] = useState(false);
@@ -57,6 +72,7 @@ export default function JobCostingDetailModal({
 
   useEffect(() => {
     setData(initialData);
+    setDprDateInput(resolveDefaultDprDate(initialData));
     setConvRateInput(String(initialData.conversionRateUsed));
   }, [initialData]);
 
@@ -67,13 +83,15 @@ export default function JobCostingDetailModal({
     saleRateSource: SaleRateSource,
     layers: JobCostingLayer[],
     conversionRateUsed: number,
-    isConversionRateLocked: boolean
+    isConversionRateLocked: boolean,
+    overrideDprDate?: string | null
   ): JobCostingData => {
     return calculateFullJobCosting(
       {
         jobCardId: prev.jobCardId,
         jobCardNo: prev.jobCardNo,
         jobCardDate: prev.jobCardDate,
+        dprDate: overrideDprDate !== undefined ? overrideDprDate : prev.dprDate,
         jobName: prev.jobName,
         productId: prev.productId,
         customerId: prev.customerId,
@@ -367,11 +385,25 @@ export default function JobCostingDetailModal({
 
   if (!isOpen) return null;
 
+  const handleDprDateChange = (val: string) => {
+    setDprDateInput(val);
+    setData((prev) => ({
+      ...prev,
+      dprDate: val || null,
+    }));
+  };
+
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      await saveCostingData(data.jobCardId, data, user?.name || 'System');
-      onSaved({ ...data, isConversionRateLocked: true });
+      const hasDpr = data.layers.some((l) => l.dprWeight !== null);
+      const effectiveDprDate = hasDpr ? (dprDateInput || data.dprDate || getTodayLocalIso()) : null;
+      const payloadToSave: JobCostingData = {
+        ...data,
+        dprDate: effectiveDprDate,
+      };
+      await saveCostingData(data.jobCardId, payloadToSave, user?.name || 'System');
+      onSaved({ ...payloadToSave, isConversionRateLocked: true });
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2500);
     } catch (e) {
@@ -803,7 +835,21 @@ export default function JobCostingDetailModal({
                 <Layers className="w-4 h-4 text-blue-600" />
                 Layer-Wise Paper Allocation &amp; DPR Costing Breakdown
               </span>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border-2 border-blue-300 shadow-xs"
+                  title="Jis date me yeh job machine par chali (DPR Entry Date), usi mahine ke P/L me yeh job dikhegi"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span className="text-[11px] font-black text-blue-950 uppercase">DPR Date:</span>
+                  <input
+                    type="date"
+                    min="2026-11-01"
+                    value={dprDateInput}
+                    onChange={(e) => handleDprDateChange(e.target.value)}
+                    className="bg-transparent text-xs font-black text-blue-800 focus:outline-none cursor-pointer"
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={handleRefreshPaperRates}
