@@ -401,9 +401,17 @@ export const buildJobCostingData = (
   } = options;
 
   // Check if previously saved
-  const saved = jobCard.costingData || getStoredCostingData(jobCard.id);
+  const dbSaved = jobCard.costingData || null;
+  const localSaved = getStoredCostingData(jobCard.id);
+  const saved =
+    dbSaved && localSaved
+      ? String(localSaved.lastUpdated || '') > String(dbSaved.lastUpdated || '')
+        ? localSaved
+        : dbSaved
+      : dbSaved || localSaved;
   const snapshot = jobCard.productSnapshot || {};
   const orderBoxQty = Number(jobCard.orderQty || jobCard.quantity || 0);
+  const isCorrectedJobCard = Boolean(jobCard.lastCorrectedAt);
 
   // Map of reel rates from inventory
   const reelRateMap: Record<string, number> = {};
@@ -438,35 +446,64 @@ export const buildJobCostingData = (
 
     if (layer.allocatedReels && Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0) {
       reelNumber = layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ');
-      allocatedWeight = layer.allocatedReels.reduce(
-        (sum: number, r: any) => sum + (Number(r.allocatedWeight) || 0),
-        0
-      );
-      const firstAlloc = layer.allocatedReels[0];
-      if (firstAlloc?.reelSize) reelSize = firstAlloc.reelSize;
+      if (isCorrectedJobCard && (layer.requiredWeight !== undefined || layer.calculatedWeight !== undefined)) {
+        allocatedWeight = Number(layer.requiredWeight ?? layer.calculatedWeight ?? 0);
+        if (snapReelSize > 0) reelSize = snapReelSize;
+      } else {
+        allocatedWeight = layer.allocatedReels.reduce(
+          (sum: number, r: any) => sum + (Number(r.allocatedWeight) || 0),
+          0
+        );
+        const firstAlloc = layer.allocatedReels[0];
+        if (firstAlloc?.reelSize) reelSize = firstAlloc.reelSize;
+      }
     } else if (layer.allocatedReelNumber) {
       reelNumber = String(layer.allocatedReelNumber);
-      allocatedWeight = Number(layer.allocatedReelWeight || layer.requiredWeight || 0);
+      if (isCorrectedJobCard && (layer.requiredWeight !== undefined || layer.calculatedWeight !== undefined)) {
+        allocatedWeight = Number(layer.requiredWeight ?? layer.calculatedWeight ?? 0);
+        if (snapReelSize > 0) reelSize = snapReelSize;
+      } else {
+        allocatedWeight = Number(layer.allocatedReelWeight || layer.requiredWeight || 0);
+      }
     } else {
       allocatedWeight = Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
     }
 
+    const firstAlloc = layer.allocatedReels?.[0];
     const specChanged =
-      savedLayer &&
-      (Number(savedLayer.gsm || 0) !== gsm ||
-        String(savedLayer.bf || '').trim() !== String(bf || '').trim() ||
-        String(savedLayer.paperType || '').trim() !== String(paperType || '').trim());
+      Boolean(savedLayer) &&
+      (Number(savedLayer!.gsm || 0) !== gsm ||
+        String(savedLayer!.bf || '').trim() !== String(bf || '').trim() ||
+        String(savedLayer!.paperType || '').trim() !== String(paperType || '').trim());
+    const allocSpecMismatch = Boolean(
+      isCorrectedJobCard &&
+        firstAlloc &&
+        ((Number(firstAlloc.gsm || 0) > 0 && Number(firstAlloc.gsm || 0) !== gsm) ||
+          (firstAlloc.bf && String(firstAlloc.bf).trim() !== String(bf || '').trim()))
+    );
 
     let reelRate = specChanged ? 0 : savedLayer?.reelRate;
+    if (allocSpecMismatch) {
+      const correctedSpecRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory);
+      if (correctedSpecRate > 0) {
+        reelRate = correctedSpecRate;
+      }
+    }
+
     if (reelRate === undefined || reelRate === null || reelRate === 0) {
-      if (layer.allocatedReels && layer.allocatedReels.length > 0) {
-        const firstReelNo = String(layer.allocatedReels[0].reelNumber || '').trim().toUpperCase();
-        const firstReelId = String(layer.allocatedReels[0].reelId || '');
-        reelRate = reelRateMap[firstReelNo] || reelRateMap[firstReelId] || 0;
-      } else if (reelNumber) {
-        reelRate = reelRateMap[reelNumber.trim().toUpperCase()] || 0;
-      } else {
-        reelRate = 0;
+      if (specChanged || allocSpecMismatch) {
+        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory);
+      }
+      if (!reelRate || reelRate === 0) {
+        if (layer.allocatedReels && layer.allocatedReels.length > 0) {
+          const firstReelNo = String(layer.allocatedReels[0].reelNumber || '').trim().toUpperCase();
+          const firstReelId = String(layer.allocatedReels[0].reelId || '');
+          reelRate = reelRateMap[firstReelNo] || reelRateMap[firstReelId] || 0;
+        } else if (reelNumber) {
+          reelRate = reelRateMap[reelNumber.trim().toUpperCase()] || 0;
+        } else {
+          reelRate = 0;
+        }
       }
 
       // Smart Fallback: If reel rate is still 0 (e.g. reel allocation skipped, or reel had no rate),

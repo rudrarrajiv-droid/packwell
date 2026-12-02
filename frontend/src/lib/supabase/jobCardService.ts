@@ -105,6 +105,7 @@ interface UpdateJobCardOptions {
   log?: boolean;
   touchUpdatedBy?: boolean;
   logAction?: string;
+  skipReelTransaction?: boolean;
 }
 
 const JOB_CARD_SELECT_COLUMNS = [
@@ -523,7 +524,8 @@ export const updateJobCard = async (
   options?: UpdateJobCardOptions
 ): Promise<boolean> => {
   // If status or allocations are changing, use transactional RPC to maintain reel reservations correctly
-  if (updates.status !== undefined || updates.productSnapshot !== undefined) {
+  // Isolated admin spec/costing corrections pass skipReelTransaction: true so reel inventory/reservations are never touched
+  if (!options?.skipReelTransaction && (updates.status !== undefined || updates.productSnapshot !== undefined)) {
     await executeJobCardTransaction(id, updates, null, user);
     return true;
   }
