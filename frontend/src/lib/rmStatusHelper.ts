@@ -1,4 +1,10 @@
-import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from './corrugationUtils';
+import {
+  calculateLayerWeight,
+  isHdpeLayer,
+  calculateHdpeConsumption,
+  isHdpeSizeCompatible,
+  getHdpeSizeMatchPriority,
+} from './corrugationUtils';
 import { getConcurrentPartnerIndices, getLayerStandDescription } from './corrugatorPairing';
 
 export interface LayerRequirement {
@@ -123,10 +129,64 @@ export function computePORMStatus(
     const standDescription = getLayerStandDescription(idx, totalLayers);
 
     if (isHdpeLayer(layer)) {
-      const requiredMtr = calculateHdpeConsumption(cutSize, ups, orderQty).totalMtr;
-      const candidates = virtualReels.filter(r => (r.paperType || '').toUpperCase().trim() === 'HDPE' && r.virtualBalance > 0);
+      const hdpeCalc = calculateHdpeConsumption(cutSize, ups, orderQty, reelSize);
+      const requiredMtr = hdpeCalc.totalMtr;
+
+      // Check if Job Card already allocated HDPE reels for this layer (or JC is COMPLETED)
+      const jcLayer = jcLayers[idx];
+      const jcAllocatedReels = Array.isArray(jcLayer?.allocatedReels) ? jcLayer.allocatedReels : [];
+      const jcAllocatedMtr = jcAllocatedReels.reduce(
+        (sum: number, r: any) => sum + (Number(r.allocatedWeight) || 0),
+        0
+      ) || Number(jcLayer?.allocatedReelWeight || 0);
+
+      if (jobCard && (isJobCardCompleted || jcAllocatedReels.length > 0 || jcAllocatedMtr > 0)) {
+        const coveredMtr = isJobCardCompleted ? requiredMtr : jcAllocatedMtr;
+        const shortMtr = Math.max(0, requiredMtr - coveredMtr);
+        return {
+          layerIndex: idx,
+          layerName,
+          standDescription,
+          paperType: 'HDPE',
+          bf: '-',
+          gsm: 90,
+          reelSize,
+          unit: 'Mtr',
+          requiredKg: requiredMtr,
+          availableKg: Math.round(coveredMtr * 100) / 100,
+          shortKg: Math.round(shortMtr * 100) / 100,
+          isOk: shortMtr <= 0.1,
+          status: shortMtr <= 0.1 ? 'OK' : 'SHORT',
+          candidateReels: [],
+        };
+      }
+
+      const candidates = virtualReels
+        .filter((r) => {
+          if ((r.paperType || '').toUpperCase().trim() !== 'HDPE') return false;
+          if (r.virtualBalance <= 0) return false;
+          if (reelSize > 0 && !isHdpeSizeCompatible(reelSize, Number(r.reelSize))) return false;
+          return true;
+        })
+        .sort((a, b) => {
+          const prioA = reelSize > 0 ? getHdpeSizeMatchPriority(reelSize, Number(a.reelSize)) : 0;
+          const prioB = reelSize > 0 ? getHdpeSizeMatchPriority(reelSize, Number(b.reelSize)) : 0;
+          if (prioA !== prioB) return prioA - prioB;
+          return a.virtualBalance - b.virtualBalance;
+        });
+
       const totalAvail = candidates.reduce((sum, r) => sum + r.virtualBalance, 0);
       const shortMtr = Math.max(0, requiredMtr - totalAvail);
+
+      // Deduct virtually so multiple HDPE layers/POs don't double-count the same roll
+      let remainingMtr = requiredMtr;
+      for (const c of candidates) {
+        if (remainingMtr <= 0.01) break;
+        const take = Math.min(remainingMtr, c.virtualBalance);
+        c.virtualBalance -= take;
+        remainingMtr -= take;
+      }
+
       return {
         layerIndex: idx,
         layerName,
@@ -137,8 +197,8 @@ export function computePORMStatus(
         reelSize,
         unit: 'Mtr',
         requiredKg: requiredMtr,
-        availableKg: totalAvail,
-        shortKg: shortMtr,
+        availableKg: Math.round(totalAvail * 100) / 100,
+        shortKg: Math.round(shortMtr * 100) / 100,
         isOk: shortMtr <= 0.1,
         status: shortMtr <= 0.1 ? 'OK' : 'SHORT',
         candidateReels: candidates
@@ -165,7 +225,7 @@ export function computePORMStatus(
     }
 
     const noOfPaper = Math.ceil(orderQty / ups);
-    const requiredKg = calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, { layerName }, idx);
+    const requiredKg = calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, { layerName }, idx, product.flute);
 
     // If a Job Card is already created for this PO and reels are already allocated for this layer (or JC is COMPLETED),
     // treat those reserved/allocated reels as fulfilling this PO's paper requirement so it never shows as Shortage.

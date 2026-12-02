@@ -869,7 +869,8 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
           gsm,
           noOfPaper,
           layer,
-          idx
+          idx,
+          activeProductData.flute
         );
         totalWeight += layerWeight;
       }

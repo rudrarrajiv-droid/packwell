@@ -3,6 +3,7 @@ import { useForm, useFieldArray } from 'react-hook-form';
 import { ArrowDownToLine, X, CircleDashed, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { createBulkInwardReels } from '../../lib/supabase/reelService';
+import { HDPE_ROLL_LENGTH_MTR, hdpeMtrToKg } from '../../lib/corrugationUtils';
 
 interface ReelRow {
   reelNo: string;
@@ -97,7 +98,12 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
 
   const rows = watch('rows');
   const validReelsCount = rows.filter(r => Number(r.weight) > 0).length;
-  const totalWeight = rows.reduce((acc, r) => acc + (Number(r.weight) || 0), 0);
+  const totalKgWeight = rows.reduce((acc, r) => {
+    const qty = Number(r.weight) || 0;
+    if (r.paperType === 'HDPE') return acc + hdpeMtrToKg(qty, Number(r.size) || 0);
+    return acc + qty;
+  }, 0);
+  const totalHdpeMtr = rows.reduce((acc, r) => acc + (r.paperType === 'HDPE' ? (Number(r.weight) || 0) : 0), 0);
   const totalValue = rows.reduce((acc, r) => acc + ((Number(r.weight) || 0) * (Number(r.rate) || 0)), 0);
 
   // Auto-scroll to bottom when a new row is added
@@ -200,21 +206,28 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
             </div>
           </div>
 
-          {/* Table Header: 1. Reel No, 2. Paper Type, 3. Size, 4. BF, 5. GSM, 6. Rate, 7. Weight */}
+          {/* Table Header: 1. Reel No, 2. Paper Type, 3. Size, 4. BF, 5. GSM, 6. Rate, 7. Weight / Mtr */}
           <div className="grid grid-cols-[1.5fr_1fr_1fr_1fr_1fr_1fr_1fr_auto] gap-3 px-6 py-3 bg-secondary/50 border-b border-border text-xs font-semibold uppercase text-muted-foreground shrink-0">
             <div>Reel No</div>
             <div>Paper Type</div>
             <div>Size (in)</div>
             <div>BF</div>
             <div>GSM</div>
-            <div>Rate (₹)</div>
-            <div>Weight (Kg)</div>
+            <div>Rate (₹/Kg or ₹/Mtr)</div>
+            <div>Weight (Kg) / Len (Mtr)</div>
             <div className="w-8"></div>
           </div>
 
           {/* Rows Container */}
           <div className="flex-1 overflow-y-auto p-6 space-y-3" ref={containerRef}>
-            {fields.map((field, idx) => (
+            {fields.map((field, idx) => {
+              const rowType = rows[idx]?.paperType;
+              const isHdpeRow = rowType === 'HDPE';
+              const rowQty = Number(rows[idx]?.weight) || 0;
+              const rowSize = Number(rows[idx]?.size) || 0;
+              const hdpeEqKg = isHdpeRow ? hdpeMtrToKg(rowQty, rowSize) : 0;
+
+              return (
               <div key={field.id} className="grid grid-cols-[1.5fr_1fr_1fr_1fr_1fr_1fr_1fr_auto] gap-3 items-start group">
                 <input 
                   {...register(`rows.${idx}.reelNo` as const, { required: true })} 
@@ -225,7 +238,17 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
                 />
                 
                 <select 
-                  {...register(`rows.${idx}.paperType` as const)} 
+                  {...register(`rows.${idx}.paperType` as const, {
+                    onChange: (e) => {
+                      if (e.target.value === 'HDPE') {
+                        setValue(`rows.${idx}.bf`, '');
+                        setValue(`rows.${idx}.gsm`, 90);
+                        if (!getValues(`rows.${idx}.weight`)) {
+                          setValue(`rows.${idx}.weight`, HDPE_ROLL_LENGTH_MTR);
+                        }
+                      }
+                    }
+                  })} 
                   defaultValue={field.paperType}
                   className={inputCls}
                 >
@@ -248,7 +271,9 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
                 <input 
                   {...register(`rows.${idx}.bf` as const)} 
                   defaultValue={field.bf}
-                  className={inputCls} 
+                  disabled={isHdpeRow}
+                  placeholder={isHdpeRow ? 'N/A' : '16'}
+                  className={inputCls + (isHdpeRow ? " bg-muted opacity-60 cursor-not-allowed" : "")} 
                   onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
                 />
                 
@@ -260,23 +285,36 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
                   onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
                 />
 
-                <input 
-                  type="number" step="0.01" 
-                  {...register(`rows.${idx}.rate` as const)} 
-                  defaultValue={field.rate}
-                  className={inputCls} 
-                  onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
-                />
+                <div>
+                  <input 
+                    type="number" step="0.001" 
+                    {...register(`rows.${idx}.rate` as const)} 
+                    defaultValue={field.rate}
+                    placeholder={isHdpeRow ? '12.750' : '32.50'}
+                    className={inputCls} 
+                    onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+                  />
+                  {isHdpeRow && (
+                    <div className="text-[10px] text-blue-600 font-semibold mt-0.5">₹ / Mtr</div>
+                  )}
+                </div>
 
-                <input 
-                  id={`weight-${idx}`}
-                  type="number" step="1" 
-                  {...register(`rows.${idx}.weight` as const)} 
-                  defaultValue={field.weight}
-                  className={inputCls + " font-bold border-primary/30"} 
-                  placeholder="0.0" 
-                  onKeyDown={(e) => handleWeightKeyDown(e, idx)}
-                />
+                <div>
+                  <input 
+                    id={`weight-${idx}`}
+                    type="number" step="0.1" 
+                    {...register(`rows.${idx}.weight` as const)} 
+                    defaultValue={field.weight}
+                    className={inputCls + " font-bold border-primary/30"} 
+                    placeholder={isHdpeRow ? '250 Mtr' : '0.0'} 
+                    onKeyDown={(e) => handleWeightKeyDown(e, idx)}
+                  />
+                  {isHdpeRow && rowQty > 0 && (
+                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                      {rowQty} Mtr{hdpeEqKg > 0 ? ` (~${hdpeEqKg} Kg)` : ''}
+                    </div>
+                  )}
+                </div>
 
                 <div className="w-8 pt-1 opacity-0 group-hover:opacity-100 transition-opacity">
                   {fields.length > 1 && (
@@ -286,7 +324,8 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </form>
 
@@ -298,9 +337,15 @@ export default function BulkInwardModal({ reels, onClose, onSuccess }: { reels: 
               <div className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Valid Reels</div>
               <div className="text-xl font-bold text-foreground">{validReelsCount}</div>
             </div>
+            {totalHdpeMtr > 0 && (
+              <div>
+                <div className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">HDPE Stock</div>
+                <div className="text-xl font-bold text-blue-600">{Math.round(totalHdpeMtr * 100) / 100} <span className="text-sm font-normal text-muted-foreground">Mtr</span></div>
+              </div>
+            )}
             <div>
               <div className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Total Weight</div>
-              <div className="text-xl font-bold text-primary">{Math.round(totalWeight)} <span className="text-sm font-normal text-muted-foreground">Kg</span></div>
+              <div className="text-xl font-bold text-primary">{Math.round(totalKgWeight * 10) / 10} <span className="text-sm font-normal text-muted-foreground">Kg</span></div>
             </div>
             <div className="pl-8 border-l border-border/50">
               <div className="text-xs text-muted-foreground uppercase tracking-wider font-semibold">Total Value</div>

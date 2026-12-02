@@ -323,15 +323,23 @@ export default function ReelAllocationWizard({ jobCard, onBack, onConfirm, isAdm
       const reelSize = Number(r.reelSize);
       const reelBF = Number(r.bf);
       const reelGSM = Number(r.gsm);
-      
-      const sizeDiff = reelSize >= reqSize ? reelSize - reqSize : Infinity;
-      const bfDiff = Math.abs(reelBF - reqBF);
-      let gsmDiff = Math.abs(reelGSM - reqGSM);
+      const isReqHdpe = isHdpeLayer(reqLayer);
+      const isTypeMatch = (r.paperType || '').toLowerCase() === reqType;
+
+      let sizeDiff: number;
+      if (isReqHdpe) {
+        // HDPE allows exact (0), -0.5", +0.5", +1.0"
+        const signedDiff = Math.round((reelSize - reqSize) * 100) / 100;
+        sizeDiff = signedDiff >= -0.5 ? Math.abs(signedDiff) : Infinity;
+      } else {
+        sizeDiff = reelSize >= reqSize ? reelSize - reqSize : Infinity;
+      }
+      const bfDiff = isReqHdpe ? 0 : Math.abs(reelBF - reqBF);
+      let gsmDiff = isReqHdpe ? 0 : Math.abs(reelGSM - reqGSM);
       // GSM Interchangeability
-      if ((reqGSM === 220 && reelGSM === 230) || (reqGSM === 230 && reelGSM === 220)) {
+      if (!isReqHdpe && ((reqGSM === 220 && reelGSM === 230) || (reqGSM === 230 && reelGSM === 220))) {
         gsmDiff = 0;
       }
-      const isTypeMatch = (r.paperType || '').toLowerCase() === reqType;
       
       let matchScore = 100;
       if (!isTypeMatch) matchScore -= 80;

@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../../lib/corrugationUtils';
+import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption, hdpeMtrToKg } from '../../lib/corrugationUtils';
 
 export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -50,14 +50,18 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
     const noOfPaper = Math.ceil(orderQty / ups);
     const gsm = Number(layer.gsm) || 0;
     if (reelSize > 0 && cutSize > 0 && gsm > 0 && noOfPaper > 0) {
-      return calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, layer, idx);
+      return calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, layer, idx, product?.flute);
     }
     return Number(layer.calculatedWeight || layer.weight || layer.requiredWeight || 0);
   };
 
   const totalCalculatedPaperWeight = (product?.layers || []).reduce((acc: number, layer: any, idx: number) => {
-    if (isHdpeLayer(layer)) return acc; // HDPE is in meters, paper weight is in Kg
-    return acc + getLayerWeight(layer, idx);
+    const val = getLayerWeight(layer, idx);
+    if (isHdpeLayer(layer)) {
+      const rSize = Number(product?.reelSize || product?.reel_size || 0);
+      return acc + hdpeMtrToKg(val, rSize);
+    }
+    return acc + val;
   }, 0);
 
   // ── DYNAMIC DENSITY & FIT-TO-PAGE CALCULATION ──
@@ -437,21 +441,32 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                     {getReelSpecCell('gsm', origGSM)}
                   </td>
                   <td className="border border-black px-1 py-1 font-bold text-center align-middle">
-                    {roundWeight(getLayerWeight(layer, idx))} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
+                    {isHdpeLayer(layer) ? (
+                      <div className="flex flex-col items-center leading-tight">
+                        <span>{Math.round(getLayerWeight(layer, idx) * 10) / 10} Mtr</span>
+                        {Number(product?.reelSize || product?.reel_size || 0) > 0 && (
+                          <span className="text-[7.5px] font-semibold text-gray-600">
+                            (~{hdpeMtrToKg(getLayerWeight(layer, idx), Number(product?.reelSize || product?.reel_size || 0))} Kg)
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <>{roundWeight(getLayerWeight(layer, idx))} Kg</>
+                    )}
                   </td>
                   <td className="border border-black px-1 py-1 text-center align-middle whitespace-pre-line break-words">
                     {hasArray ? (
                       <div className="flex flex-col gap-0.5">
                         {layer.allocatedReels.map((r: any, i: number) => (
                           <span key={i} className="whitespace-nowrap font-bold text-blue-900 py-0.5 border-b border-gray-200 last:border-0">
-                            {roundWeight(r.allocatedWeight)} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
+                            {isHdpeLayer(layer) ? Math.round((Number(r.allocatedWeight) || 0) * 10) / 10 : roundWeight(r.allocatedWeight)} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
                           </span>
                         ))}
                       </div>
                     ) : (
                       layer.allocatedReelWeight ? (
                         <span className="font-bold text-blue-900">
-                          {roundWeight(layer.allocatedReelWeight)} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
+                          {isHdpeLayer(layer) ? Math.round((Number(layer.allocatedReelWeight) || 0) * 10) / 10 : roundWeight(layer.allocatedReelWeight)} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
                         </span>
                       ) : '-'
                     )}
@@ -486,11 +501,12 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                       }
 
                       const diff = reqW - allocW;
+                      const unitTxt = isHdpeLayer(layer) ? 'MTR' : 'KG';
                       let remarkText = '';
                       if (diff <= 0.1) {
                         remarkText = 'MATCHED';
                       } else {
-                        remarkText = `BAL ${roundWeight(diff)} KG`;
+                        remarkText = `BAL ${roundWeight(diff)} ${unitTxt}`;
                       }
 
                       if (jobCard.status === 'PENDING') {
@@ -508,11 +524,17 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
               <td className="border border-black px-1 py-1.5 text-center align-middle">{roundWeight(totalCalculatedPaperWeight || jobCard.totalWeight)} Kg</td>
               <td className="border border-black px-1 py-1.5 text-center align-middle">
                 {(() => {
+                  const defaultReelSize = Number(product?.reelSize || product?.reel_size || 0);
                   const totalAllocatedWeight = (product?.layers || []).reduce((acc: number, layer: any) => {
+                    const isHdpe = isHdpeLayer(layer);
                     if (layer.allocatedReels && Array.isArray(layer.allocatedReels)) {
-                      return acc + layer.allocatedReels.reduce((sum: number, r: any) => sum + Number(r.allocatedWeight || 0), 0);
+                      return acc + layer.allocatedReels.reduce((sum: number, r: any) => {
+                        const w = Number(r.allocatedWeight || 0);
+                        return sum + (isHdpe ? hdpeMtrToKg(w, Number(r.reelSize || defaultReelSize)) : w);
+                      }, 0);
                     } else if (layer.allocatedReelWeight) {
-                      return acc + Number(layer.allocatedReelWeight || 0);
+                      const w = Number(layer.allocatedReelWeight || 0);
+                      return acc + (isHdpe ? hdpeMtrToKg(w, defaultReelSize) : w);
                     }
                     return acc;
                   }, 0);

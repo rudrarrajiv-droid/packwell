@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { Edit3, X, CircleDashed, AlertTriangle, CheckCircle2, Scale, Info, ArrowUpFromLine, Check } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { updatePurchasedReel, type Reel } from '../../lib/supabase/reelService';
+import { hdpeMtrToKg } from '../../lib/corrugationUtils';
 
 interface EditReelModalProps {
   reel: Reel;
@@ -60,7 +61,13 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
   });
 
   const watchedWeight = watch('weight');
+  const watchedPaperType = watch('paperType');
+  const watchedReelSize = watch('reelSize');
+  const isHdpe = String(watchedPaperType || '').toUpperCase().trim() === 'HDPE';
+  const unitLabel = isHdpe ? 'Mtr' : 'Kg';
   const numericWatchedWeight = Number(watchedWeight) || 0;
+  const numericWatchedSize = Number(watchedReelSize) || 0;
+  const hdpeEquivalentKg = isHdpe ? hdpeMtrToKg(numericWatchedWeight, numericWatchedSize) : 0;
 
   // Reactively adjust outWeight when Initial Purchase Weight changes
   useEffect(() => {
@@ -249,21 +256,22 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-muted-foreground">BF</label>
+                <label className="text-xs font-semibold text-muted-foreground">{isHdpe ? 'BF (N/A)' : 'BF'}</label>
                 <input
-                  {...register('bf', { required: true })}
-                  className={inputCls}
-                  placeholder="e.g. 16"
+                  {...register('bf', { required: !isHdpe })}
+                  disabled={isHdpe}
+                  className={`${inputCls} ${isHdpe ? 'bg-muted opacity-60 cursor-not-allowed' : ''}`}
+                  placeholder={isHdpe ? 'N/A' : 'e.g. 16'}
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-muted-foreground">GSM</label>
+                <label className="text-xs font-semibold text-muted-foreground">{isHdpe ? 'GSM (90)' : 'GSM'}</label>
                 <input
                   type="number"
                   {...register('gsm', { required: true })}
                   className={inputCls}
-                  placeholder="e.g. 100"
+                  placeholder={isHdpe ? '90' : 'e.g. 100'}
                 />
               </div>
             </div>
@@ -273,27 +281,32 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                Purchase Rate (₹ / Kg)
+                Purchase Rate (₹ / {unitLabel})
               </label>
               <input
                 type="number"
-                step="0.01"
+                step="0.001"
                 {...register('rate')}
                 className={inputCls}
-                placeholder="e.g. 32.50"
+                placeholder={isHdpe ? 'e.g. 12.750' : 'e.g. 32.50'}
               />
             </div>
 
             <div className="space-y-1.5">
               <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex justify-between">
-                <span>Initial Purchase Weight (Kg) <span className="text-destructive">*</span></span>
+                <span>Initial Purchase {isHdpe ? 'Length (Mtr)' : 'Weight (Kg)'} <span className="text-destructive">*</span></span>
+                {isHdpe && hdpeEquivalentKg > 0 && (
+                  <span className="text-[11px] font-semibold text-emerald-700 normal-case">
+                    ≈ {hdpeEquivalentKg} Kg
+                  </span>
+                )}
               </label>
               <input
                 type="number"
-                step="1"
-                {...register('weight', { required: 'Weight is required' })}
+                step="0.1"
+                {...register('weight', { required: isHdpe ? 'Length (Mtr) is required' : 'Weight is required' })}
                 className={`${inputCls} font-bold text-base border-primary/40`}
-                placeholder="e.g. 500"
+                placeholder={isHdpe ? 'e.g. 250' : 'e.g. 500'}
               />
             </div>
           </div>

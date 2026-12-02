@@ -20,6 +20,7 @@ import ReelAuditModal from './inventory/ReelAuditModal';
 import ReelAuditHistoryModal from './inventory/ReelAuditHistoryModal';
 import MonthlySummaryDetailModal from './inventory/MonthlySummaryDetailModal';
 import { ClipboardCheck } from 'lucide-react';
+import { hdpeMtrToKg } from '../lib/corrugationUtils';
 
 export default function Inventory() {
   const { user, hasRole } = useAuth();
@@ -1561,7 +1562,9 @@ export default function Inventory() {
                         {reel.reelNumber}
                       </td>
                       <td className="px-6 py-4 font-medium">
-                        {reel.paperType} | {reel.reelSize}" | {reel.bf} BF | {reel.gsm} GSM
+                        {reel.paperType === 'HDPE'
+                          ? `${reel.paperType} | ${reel.reelSize}" | ${reel.gsm || 90} GSM (Mtr)`
+                          : `${reel.paperType} | ${reel.reelSize}" | ${reel.bf} BF | ${reel.gsm} GSM`}
                       </td>
                       <td className="px-6 py-4 text-muted-foreground">
                         <div className="text-foreground">{reel.supplierName || '-'}</div>
@@ -1572,24 +1575,41 @@ export default function Inventory() {
                       <td className="px-6 py-4 font-semibold text-gray-700 dark:text-gray-300">
                         {pendingRateChanges[reel.id] !== undefined ? (
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="line-through text-xs text-muted-foreground">₹{Number(reel.rate || 0).toFixed(2)}</span>
+                            <span className="line-through text-xs text-muted-foreground">₹{Number(reel.rate || 0).toFixed(reel.paperType === 'HDPE' ? 3 : 2)}</span>
                             <span className="text-emerald-700 font-bold bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 shadow-sm animate-pulse">
-                              ₹{Number(pendingRateChanges[reel.id]).toFixed(2)}
+                              ₹{Number(pendingRateChanges[reel.id]).toFixed(reel.paperType === 'HDPE' ? 3 : 2)}{reel.paperType === 'HDPE' ? '/Mtr' : ''}
                             </span>
                             <span className="text-[10px] uppercase font-bold text-emerald-600 bg-emerald-100 dark:bg-emerald-900/60 px-1 py-0.2 rounded">Modified</span>
                           </div>
                         ) : (
-                          reel.rate ? `₹${Number(reel.rate).toFixed(2)}` : '-'
+                          reel.rate
+                            ? reel.paperType === 'HDPE'
+                              ? `₹${Number(reel.rate).toFixed(3)} / Mtr`
+                              : `₹${Number(reel.rate).toFixed(2)}`
+                            : '-'
                         )}
                       </td>
                       <td className="px-6 py-4 text-blue-600">
-                        {Math.round(reel.weight)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}
+                        <div>{Math.round(reel.weight * 10) / 10} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}</div>
+                        {reel.paperType === 'HDPE' && Number(reel.reelSize) > 0 && (
+                          <div className="text-[11px] text-muted-foreground font-normal">≈ {hdpeMtrToKg(Number(reel.weight), Number(reel.reelSize))} Kg</div>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-red-600">
-                        {consumed > 0 ? `${Math.round(consumed)} ${reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}` : '-'}
+                        {consumed > 0 ? (
+                          <>
+                            <div>{Math.round(consumed * 10) / 10} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}</div>
+                            {reel.paperType === 'HDPE' && Number(reel.reelSize) > 0 && (
+                              <div className="text-[11px] text-muted-foreground font-normal">≈ {hdpeMtrToKg(consumed, Number(reel.reelSize))} Kg</div>
+                            )}
+                          </>
+                        ) : '-'}
                       </td>
                       <td className="px-6 py-4 font-bold text-green-600">
-                        {Math.round(reel.currentBalance)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}
+                        <div>{Math.round(reel.currentBalance * 10) / 10} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}</div>
+                        {reel.paperType === 'HDPE' && Number(reel.reelSize) > 0 && (
+                          <div className="text-[11px] text-muted-foreground font-normal">≈ {hdpeMtrToKg(Number(reel.currentBalance), Number(reel.reelSize))} Kg</div>
+                        )}
                       </td>
                       {activeTab === 'ACTIVE' && (
                         <td 

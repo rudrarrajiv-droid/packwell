@@ -2,7 +2,15 @@ import type { JobCostingData, JobCostingLayer, SaleRateSource } from './jobCosti
 import { updateJobCard } from '../../lib/supabase/jobCardService';
 import { unreserveAllReelsForJobCard } from '../../lib/supabase/reelService';
 import { DEFAULT_STANDARD_CONVERSION_COST } from '../../lib/conversionCostService';
-import { isFluteLayer } from '../../lib/corrugationUtils';
+import {
+  isFluteLayer,
+  getLayerFluteType,
+  getFluteTakeUpFactor,
+  isHdpeLayer,
+  calculateHdpeConsumption,
+  hdpeMtrToKg,
+  HDPE_SIZE_MATCH_OFFSETS,
+} from '../../lib/corrugationUtils';
 
 const STORAGE_KEY_PREFIX = 'packwell_job_costing_';
 export const DEFAULT_SCRAP_PERCENT = 5;
@@ -78,12 +86,15 @@ export const lookupPaperSpecRate = (
   gsm: number,
   bf: string | number,
   paperType: string | undefined,
-  reelsInventory: any[]
+  reelsInventory: any[],
+  reelSize?: number | string
 ): number => {
-  if (!gsm && !bf) return 0;
   const targetGsm = Number(gsm || 0);
   const targetBf = String(bf || '').trim().toUpperCase();
   const targetPt = String(paperType || '').trim().toUpperCase();
+  const targetSize = Number(reelSize || 0);
+
+  if (targetPt !== 'HDPE' && !targetGsm && !targetBf) return 0;
 
   const validReels = (reelsInventory || []).filter((r: any) => {
     const rate = Number(r.rate || r.purchaseRate || 0);
@@ -98,6 +109,31 @@ export const lookupPaperSpecRate = (
       const db = new Date(b.createdAt || b.created_at || b.date || 0).getTime();
       return db - da;
     });
+
+  // Dedicated HDPE per-meter rate lookup: match HDPE + Reel Size (exact, -0.5", +0.5", +1.0")
+  if (targetPt === 'HDPE') {
+    const hdpeReels = validReels.filter((r: any) => {
+      const rPt = String(r.paperType || r.paper_type || '').trim().toUpperCase();
+      return rPt === 'HDPE';
+    });
+    if (hdpeReels.length === 0) return 0;
+
+    if (targetSize > 0) {
+      for (const offset of HDPE_SIZE_MATCH_OFFSETS) {
+        const matchSize = Math.round((targetSize + offset) * 100) / 100;
+        const sizeMatches = hdpeReels.filter(
+          (r: any) => Math.abs((Number(r.reelSize || r.reel_size || 0)) - matchSize) < 0.01
+        );
+        if (sizeMatches.length > 0) {
+          const newest = sortByNewest(sizeMatches)[0];
+          return Number(newest.rate || newest.purchaseRate || 0);
+        }
+      }
+    }
+
+    const newestHdpe = sortByNewest(hdpeReels)[0];
+    return Number(newestHdpe.rate || newestHdpe.purchaseRate || 0);
+  }
 
   // 1. Exact match on GSM + BF + PaperType
   if (targetGsm > 0 && targetBf && targetPt) {
@@ -286,34 +322,60 @@ export const calculateFullJobCosting = (
   const lessBoxQty = manfBoxQty !== null ? Math.max(0, orderQty - manfBoxQty) : 0;
 
   const updatedLayers: JobCostingLayer[] = layers.map((l) => {
+    const isHdpe = Boolean(l.isHdpe || isHdpeLayer(l));
+    const unit: 'Kg' | 'Mtr' = isHdpe ? 'Mtr' : 'Kg';
+    const layerReelSize = parseFloat(String(l.reelSize || 0)) || 0;
+
     const reelRate = Number(l.reelRate || 0);
     const allocatedValue = Math.round((l.allocatedWeight || 0) * reelRate);
+    const allocatedWeightKg = isHdpe
+      ? hdpeMtrToKg(l.allocatedWeight || 0, layerReelSize)
+      : (l.allocatedWeight || 0);
 
     const dprWeight =
       l.dprWeight !== null && l.dprWeight !== undefined ? Number(l.dprWeight) : null;
+    const dprWeightKg =
+      dprWeight !== null
+        ? isHdpe
+          ? hdpeMtrToKg(dprWeight, layerReelSize)
+          : dprWeight
+        : null;
     const dprValue = dprWeight !== null ? Math.round(dprWeight * reelRate) : null;
 
     const paperWeightPerBox = orderQty > 0 ? l.allocatedWeight / orderQty : 0;
+    const perBoxCost = Math.round(paperWeightPerBox * reelRate * 100) / 100;
     const lessBoxWeightLoss = Math.round(lessBoxQty * paperWeightPerBox * 100) / 100;
     const lessBoxValueLoss = Math.round(lessBoxWeightLoss * reelRate);
 
     return {
       ...l,
+      isHdpe,
+      unit,
       reelRate,
+      allocatedWeightKg,
       allocatedValue,
       dprWeight,
+      dprWeightKg,
       dprValue,
       paperWeightPerBox,
+      perBoxCost,
       lessBoxQty,
       lessBoxWeightLoss,
       lessBoxValueLoss,
     };
   });
 
-  const totalAllocatedWeight = updatedLayers.reduce((sum, l) => sum + (l.allocatedWeight || 0), 0);
+  // Totals in Kg (for HDPE layers, use converted Kg via 2" × 250 Mtr = 1 Kg so Mtr is never added directly to Kg)
+  const totalAllocatedWeight = updatedLayers.reduce(
+    (sum, l) => sum + (l.allocatedWeightKg ?? l.allocatedWeight ?? 0),
+    0
+  );
   const totalAllocatedValue = updatedLayers.reduce((sum, l) => sum + (l.allocatedValue || 0), 0);
   const hasDpr = updatedLayers.some((l) => l.dprWeight !== null);
-  const totalDprWeight = updatedLayers.reduce((sum, l) => sum + (l.dprWeight || 0), 0);
+  const totalDprWeight = updatedLayers.reduce(
+    (sum, l) => sum + (l.dprWeightKg ?? l.dprWeight ?? 0),
+    0
+  );
   const totalDprValue = updatedLayers.reduce((sum, l) => sum + (l.dprValue || 0), 0);
   const totalLessBoxLoss = updatedLayers.reduce((sum, l) => sum + (l.lessBoxValueLoss || 0), 0);
 
@@ -438,10 +500,15 @@ export const buildJobCostingData = (
     const gsm = Number(layer.gsm || savedLayer?.gsm || 0);
     const bf = layer.bf || savedLayer?.bf || '';
     const paperType = layer.paperType || savedLayer?.paperType || '';
-    const isFlute = isFluteLayer(layer, idx);
+    const isHdpe = isHdpeLayer({ layerName, paperType });
+    const isFlute = isHdpe ? false : isFluteLayer(layer, idx);
+    const fluteCode = isFlute ? getLayerFluteType(snapshot.flute, idx) : '';
+    const fluteFactor = isFlute ? getFluteTakeUpFactor(layer, idx, snapshot.flute) : 1.0;
 
     let baseWeightWithoutFlute = 0;
-    if (snapReelSize > 0 && snapCutSize > 0 && gsm > 0 && noOfPaper > 0) {
+    if (isHdpe && snapCutSize > 0 && orderBoxQty > 0) {
+      baseWeightWithoutFlute = calculateHdpeConsumption(snapCutSize, ups, orderBoxQty, snapReelSize).totalKg;
+    } else if (snapReelSize > 0 && snapCutSize > 0 && gsm > 0 && noOfPaper > 0) {
       baseWeightWithoutFlute = Math.round(((snapReelSize * snapCutSize * gsm) / 3100 / 500 * noOfPaper) * 100) / 100;
     }
 
@@ -470,6 +537,8 @@ export const buildJobCostingData = (
       } else {
         allocatedWeight = Number(layer.allocatedReelWeight || layer.requiredWeight || 0);
       }
+    } else if (isHdpe && snapCutSize > 0 && orderBoxQty > 0) {
+      allocatedWeight = calculateHdpeConsumption(snapCutSize, ups, orderBoxQty, snapReelSize).totalMtr;
     } else {
       allocatedWeight = Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
     }
@@ -482,14 +551,16 @@ export const buildJobCostingData = (
         String(savedLayer!.paperType || '').trim() !== String(paperType || '').trim());
     const allocSpecMismatch = Boolean(
       isCorrectedJobCard &&
+      !isHdpe &&
       firstAlloc &&
       ((Number(firstAlloc.gsm || 0) > 0 && Number(firstAlloc.gsm || 0) !== gsm) ||
         (firstAlloc.bf && String(firstAlloc.bf).trim() !== String(bf || '').trim()))
     );
 
+    const effectiveReelSize = Number(reelSize || snapReelSize || 0);
     let reelRate = specChanged ? 0 : savedLayer?.reelRate;
     if (allocSpecMismatch) {
-      const correctedSpecRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory);
+      const correctedSpecRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
       if (correctedSpecRate > 0) {
         reelRate = correctedSpecRate;
       }
@@ -497,7 +568,7 @@ export const buildJobCostingData = (
 
     if (reelRate === undefined || reelRate === null || reelRate === 0) {
       if (specChanged || allocSpecMismatch) {
-        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory);
+        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
       }
       if (!reelRate || reelRate === 0) {
         if (layer.allocatedReels && layer.allocatedReels.length > 0) {
@@ -512,9 +583,9 @@ export const buildJobCostingData = (
       }
 
       // Smart Fallback: If reel rate is still 0 (e.g. reel allocation skipped, or reel had no rate),
-      // auto-fetch latest purchase rate from inventory matching paper spec (GSM + BF + Paper Type)
+      // auto-fetch latest purchase rate from inventory matching paper spec (HDPE: Reel Size, Paper: GSM + BF + Type)
       if (!reelRate || reelRate === 0) {
-        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory);
+        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
       }
     }
 
@@ -525,10 +596,14 @@ export const buildJobCostingData = (
       layerName,
       reelSize,
       reelNumber,
-      gsm,
-      bf,
+      gsm: isHdpe ? (gsm || 90) : gsm,
+      bf: isHdpe ? '' : bf,
       paperType,
+      unit: isHdpe ? 'Mtr' : 'Kg',
+      isHdpe,
       isFlute,
+      fluteCode,
+      fluteFactor,
       baseWeightWithoutFlute,
       allocatedWeight,
       reelRate,
@@ -536,6 +611,7 @@ export const buildJobCostingData = (
       dprWeight,
       dprValue: null,
       paperWeightPerBox: 0,
+      perBoxCost: 0,
       lessBoxQty: 0,
       lessBoxWeightLoss: 0,
       lessBoxValueLoss: 0,

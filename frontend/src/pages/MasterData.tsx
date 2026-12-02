@@ -6,6 +6,9 @@ import { cn, getCustomerDisplayLabel } from '../lib/utils';
 import { getCustomers, createCustomer, updateCustomer, deleteCustomer, checkCustomerUsage, migrateCustomer } from '../lib/supabase/customerService';
 import { getProducts, createProduct, updateProduct, deleteProduct, checkProductUsage, migrateProduct, bulkUpdateProductCustomers } from '../lib/supabase/productService';
 import { getFinishGoods } from '../lib/supabase/finishGoodService';
+import { getReels } from '../lib/supabase/reelService';
+import { calculateHdpeConsumption } from '../lib/corrugationUtils';
+import { lookupPaperSpecRate } from './job-costing/jobCostingService';
 import type { Customer, Product, ProductLayer } from '../lib/types/models';
 import { useAuth } from '../contexts/AuthContext';
 import RoleGuard from '../components/RoleGuard';
@@ -1083,6 +1086,27 @@ export function ProductModal({
   const { fields, append, remove } = useFieldArray({ control, name: 'layers' });
 
   const plyValue = Number(watch('ply') || 0);
+  const watchedReelSize = Number(watch('reelSize') || 0);
+  const watchedCutSize = Number(watch('cutSize') || 0);
+  const watchedUps = Number(watch('ups') || 1) || 1;
+  const watchedLayers = watch('layers') || [];
+  const hasAnyHdpeLayer = watchedLayers.some((l) => l?.paperType === 'HDPE');
+
+  const { data: hdpeInventoryReels = [] } = useQuery({
+    queryKey: ['reels-all'],
+    queryFn: () => getReels(),
+    enabled: hasAnyHdpeLayer,
+  });
+
+  const liveHdpeRatePerMtr = useMemo(() => {
+    if (!hasAnyHdpeLayer || !hdpeInventoryReels.length) return 0;
+    return lookupPaperSpecRate(90, '', 'HDPE', hdpeInventoryReels, watchedReelSize);
+  }, [hasAnyHdpeLayer, hdpeInventoryReels, watchedReelSize]);
+
+  const liveHdpePreview = useMemo(() => {
+    if (!hasAnyHdpeLayer || watchedCutSize <= 0) return null;
+    return calculateHdpeConsumption(watchedCutSize, watchedUps, 1, watchedReelSize, liveHdpeRatePerMtr);
+  }, [hasAnyHdpeLayer, watchedCutSize, watchedUps, watchedReelSize, liveHdpeRatePerMtr]);
 
   React.useEffect(() => {
     if (plyValue) {
@@ -1431,6 +1455,36 @@ export function ProductModal({
                         <button type="button" onClick={() => remove(idx)} className="p-2 mb-0.5 text-destructive bg-destructive/10 hover:bg-destructive/20 rounded-md transition-colors self-end border border-destructive/20">
                           <Trash2 className="w-4 h-4" />
                         </button>
+                        {isHdpe && liveHdpePreview && (
+                          <div className="col-span-full mt-1 px-3 py-2 rounded-lg bg-teal-50 border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                              <span className="font-bold text-teal-800 uppercase text-[11px]">HDPE 1-Box Calc:</span>
+                              <span>
+                                <strong>{liveHdpePreview.perBoxMtr.toFixed(4)} Mtr</strong> / box
+                              </span>
+                              {watchedReelSize > 0 && (
+                                <span>
+                                  Weight: <strong>{(liveHdpePreview.perBoxKg * 1000).toFixed(2)} gm</strong> ({liveHdpePreview.perBoxKg.toFixed(4)} Kg)
+                                  <span className="text-[11px] text-teal-700 ml-1">[250 Mtr Roll = {liveHdpePreview.rollWeightKg} Kg]</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-bold text-emerald-800">
+                              {liveHdpeRatePerMtr > 0 ? (
+                                <>
+                                  Est. Cost: ₹{liveHdpePreview.perBoxCost.toFixed(2)} / box{' '}
+                                  <span className="text-[11px] font-semibold text-teal-700">
+                                    (@ ₹{liveHdpeRatePerMtr.toFixed(3)}/Mtr)
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-amber-700">
+                                  Inventory me HDPE ₹/Mtr rate milne par cost auto-calculate hogi
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

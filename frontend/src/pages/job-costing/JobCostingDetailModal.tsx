@@ -13,7 +13,7 @@ import {
   saveCostingData,
   type SaleRateLookupContext,
 } from './jobCostingService';
-import { isFluteLayer } from '../../lib/corrugationUtils';
+import { isFluteLayer, isHdpeLayer, hdpeMtrToKg } from '../../lib/corrugationUtils';
 import { syncProductRateAcrossSystem } from '../../lib/supabase/finishGoodService';
 import { useAuth } from '../../contexts/AuthContext';
 import { cn } from '../../lib/utils';
@@ -178,7 +178,13 @@ export default function JobCostingDetailModal({
     const reelsList = rateLookupContext.reels || [];
     let updatedCount = 0;
     const newLayers = data.layers.map((layer) => {
-      const autoRate = lookupPaperSpecRate(Number(layer.gsm || 0), layer.bf || '', layer.paperType, reelsList);
+      const autoRate = lookupPaperSpecRate(
+        Number(layer.gsm || 0),
+        layer.bf || '',
+        layer.paperType,
+        reelsList,
+        layer.reelSize
+      );
       if (autoRate > 0) {
         updatedCount++;
         return {
@@ -351,7 +357,34 @@ export default function JobCostingDetailModal({
         ? ((paperVarianceWeight / data.totalAllocatedWeight) * 100).toFixed(1)
         : null;
 
-    const totalLessBoxWeightLoss = data.layers.reduce((sum, l) => sum + (l.lessBoxWeightLoss || 0), 0);
+    const totalLessBoxWeightLoss = data.layers.reduce((sum, l) => {
+      const loss = l.lessBoxWeightLoss || 0;
+      if (l.isHdpe || isHdpeLayer(l)) {
+        return sum + hdpeMtrToKg(loss, parseFloat(String(l.reelSize || 0)) || 0);
+      }
+      return sum + loss;
+    }, 0);
+
+    const hasHdpeLayer = data.layers.some((l) => Boolean(l.isHdpe || isHdpeLayer(l)));
+    const paperOnlyDprKg = Math.round(
+      data.layers.reduce((sum, l) => {
+        if (l.isHdpe || isHdpeLayer(l)) return sum;
+        return sum + (Number(l.dprWeight) || 0);
+      }, 0) * 100
+    ) / 100;
+    const hdpeDprMtr = Math.round(
+      data.layers.reduce((sum, l) => {
+        if (!(l.isHdpe || isHdpeLayer(l))) return sum;
+        return sum + (Number(l.dprWeight) || 0);
+      }, 0) * 100
+    ) / 100;
+    const hdpeDprKg = Math.round(
+      data.layers.reduce((sum, l) => {
+        if (!(l.isHdpe || isHdpeLayer(l))) return sum;
+        const mtr = Number(l.dprWeight) || 0;
+        return sum + (l.dprWeightKg ?? hdpeMtrToKg(mtr, parseFloat(String(l.reelSize || 0)) || 0));
+      }, 0) * 100
+    ) / 100;
     const wipScrapLossPct =
       hasDpr && data.totalDprValue > 0
         ? ((data.totalLessBoxLoss / data.totalDprValue) * 100).toFixed(1)
@@ -371,6 +404,10 @@ export default function JobCostingDetailModal({
 
     return {
       hasDpr,
+      hasHdpeLayer,
+      paperOnlyDprKg,
+      hdpeDprMtr,
+      hdpeDprKg,
       paperVarianceWeight,
       paperVarianceValue,
       paperVarianceWeightPct,
@@ -860,7 +897,7 @@ export default function JobCostingDetailModal({
                   Fetch Paper Rates
                 </button>
                 <span className="text-[11px] text-purple-900 bg-purple-100/90 border border-purple-200 px-2 py-0.5 rounded-full font-bold">
-                  Fluting Medium = Base Wt + 40% Flute Take-up (e.g. 100 GSM × 1.4 = 140 Eff. GSM)
+                  Flute Take-up: B Flute +40% (1.4x) | A Flute +50% (1.5x)
                 </span>
                 <span className="text-[11px] text-muted-foreground">
                   All values in Indian Rupees (₹)
@@ -885,15 +922,30 @@ export default function JobCostingDetailModal({
               </thead>
               <tbody className="divide-y divide-border">
                 {data.layers.map((layer) => {
-                  const isFlute = layer.isFlute ?? isFluteLayer(layer, layer.layerIndex);
+                  const isHdpe = Boolean(layer.isHdpe || isHdpeLayer(layer));
+                  const isFlute = isHdpe ? false : (layer.isFlute ?? isFluteLayer(layer, layer.layerIndex));
+                  const fluteFactor = isFlute ? (layer.fluteFactor || 1.4) : 1.0;
+                  const flutePct = Math.round((fluteFactor - 1) * 100);
+                  const fluteCodeLabel = layer.fluteCode || (fluteFactor >= 1.5 ? 'A' : 'B');
                   const gsm = Number(layer.gsm || 0);
                   const bf = layer.bf;
-                  const allocWt = Math.round(layer.allocatedWeight);
+                  const layerReelSize = Number(layer.reelSize || 0);
+                  const allocWt = isHdpe
+                    ? Math.round((layer.allocatedWeight || 0) * 100) / 100
+                    : Math.round(layer.allocatedWeight);
+                  const allocEqKg = isHdpe
+                    ? (layer.allocatedWeightKg ?? hdpeMtrToKg(layer.allocatedWeight || 0, layerReelSize))
+                    : allocWt;
+                  const dprEqKg = isHdpe && layer.dprWeight !== null
+                    ? (layer.dprWeightKg ?? hdpeMtrToKg(layer.dprWeight, layerReelSize))
+                    : null;
+                  const perBoxQty = data.orderBoxQty > 0 ? (layer.allocatedWeight || 0) / data.orderBoxQty : 0;
+                  const perBoxCost = layer.perBoxCost ?? Math.round(perBoxQty * (layer.reelRate || 0) * 100) / 100;
 
                   const baseWt = layer.baseWeightWithoutFlute && layer.baseWeightWithoutFlute > 0
                     ? Math.round(layer.baseWeightWithoutFlute)
                     : isFlute && allocWt > 0
-                    ? Math.round(allocWt / 1.4)
+                    ? Math.round(allocWt / fluteFactor)
                     : allocWt;
                   const fluteExtra = isFlute ? Math.max(0, allocWt - baseWt) : 0;
 
@@ -902,9 +954,13 @@ export default function JobCostingDetailModal({
                       <td className="p-3 font-bold text-foreground">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-slate-900">{layer.layerName}</span>
-                          {isFlute ? (
+                          {isHdpe ? (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-teal-100 text-teal-900 border border-teal-300">
+                              HDPE (Mtr)
+                            </span>
+                          ) : isFlute ? (
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-purple-100 text-purple-900 border border-purple-300">
-                              Flute (+40%)
+                              {fluteCodeLabel} Flute (+{flutePct}%)
                             </span>
                           ) : (
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-300">
@@ -919,7 +975,16 @@ export default function JobCostingDetailModal({
                         )}
                       </td>
                       <td className="p-3 text-left">
-                        {gsm > 0 ? (
+                        {isHdpe ? (
+                          <div>
+                            <span className="font-black text-teal-900 text-xs">
+                              HDPE • {gsm || 90} GSM
+                            </span>
+                            <div className="text-[10px] font-semibold text-teal-700 mt-0.5">
+                              2&quot; × 250 Mtr = 1 Kg ({layerReelSize > 0 ? `${(layerReelSize / 500).toFixed(3)} Kg/Mtr` : 'Size N/A'})
+                            </div>
+                          </div>
+                        ) : gsm > 0 ? (
                           <div>
                             <span className="font-black text-slate-900 text-xs">
                               {gsm} GSM
@@ -931,7 +996,7 @@ export default function JobCostingDetailModal({
                             ) : null}
                             {isFlute ? (
                               <div className="text-[10px] font-bold text-purple-700 mt-0.5">
-                                +40% Take-up = {Math.round(gsm * 1.4)} Eff. GSM
+                                +{flutePct}% Take-up = {Math.round(gsm * fluteFactor)} Eff. GSM
                               </div>
                             ) : (
                               <div className="text-[10px] text-slate-500 font-medium mt-0.5">
@@ -947,17 +1012,30 @@ export default function JobCostingDetailModal({
                         {layer.reelSize ? `${layer.reelSize}"` : '—'}
                       </td>
                       <td className="p-3 text-right">
-                        <div className="font-black text-slate-950 text-xs">
-                          {allocWt.toLocaleString()} Kg
-                        </div>
-                        {isFlute ? (
-                          <div className="text-[10px] font-bold text-purple-800 mt-0.5">
-                            Base: {baseWt.toLocaleString()} + 40% ({fluteExtra.toLocaleString()} Kg)
-                          </div>
+                        {isHdpe ? (
+                          <>
+                            <div className="font-black text-teal-900 text-xs">
+                              {allocWt.toLocaleString()} Mtr
+                            </div>
+                            <div className="text-[10px] font-semibold text-teal-700 mt-0.5">
+                              ≈ {allocEqKg.toLocaleString()} Kg • {perBoxQty.toFixed(3)} Mtr/box
+                            </div>
+                          </>
                         ) : (
-                          <div className="text-[10px] text-slate-500 font-medium mt-0.5">
-                            Flat Raw Wt
-                          </div>
+                          <>
+                            <div className="font-black text-slate-950 text-xs">
+                              {allocWt.toLocaleString()} Kg
+                            </div>
+                            {isFlute ? (
+                              <div className="text-[10px] font-bold text-purple-800 mt-0.5">
+                                Base: {baseWt.toLocaleString()} + {flutePct}% ({fluteExtra.toLocaleString()} Kg)
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-slate-500 font-medium mt-0.5">
+                                Flat Raw Wt
+                              </div>
+                            )}
+                          </>
                         )}
                       </td>
                       <td className="p-3 text-right">
@@ -965,7 +1043,7 @@ export default function JobCostingDetailModal({
                           <span className="text-muted-foreground font-semibold">₹</span>
                           <input
                             type="number"
-                            step="0.1"
+                            step={isHdpe ? '0.001' : '0.1'}
                             min="0"
                             value={layer.reelRate || ''}
                             onChange={(e) =>
@@ -975,11 +1053,16 @@ export default function JobCostingDetailModal({
                                 e.target.value === '' ? 0 : parseFloat(e.target.value) || 0
                               )
                             }
-                            placeholder="0"
-                            className="w-16 px-1.5 py-1 text-right bg-card border border-border rounded text-xs font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-blue-500"
-                            title="Rate fetched from Reels Inventory. Click to edit."
+                            placeholder={isHdpe ? '12.750' : '0'}
+                            className="w-20 px-1.5 py-1 text-right bg-card border border-border rounded text-xs font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-blue-500"
+                            title={isHdpe ? 'HDPE Rate per Meter (₹/Mtr) from inventory. Click to edit.' : 'Rate fetched from Reels Inventory. Click to edit.'}
                           />
                         </div>
+                        {isHdpe && (
+                          <div className="text-[10px] font-bold text-teal-700 mt-0.5">
+                            /Mtr {perBoxCost > 0 ? `(₹${perBoxCost.toFixed(2)}/box)` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3 text-right font-black text-foreground">
                         ₹{layer.allocatedValue.toLocaleString()}
@@ -988,7 +1071,7 @@ export default function JobCostingDetailModal({
                         <input
                           type="number"
                           min="0"
-                          step="0.5"
+                          step={isHdpe ? '0.1' : '0.5'}
                           value={layer.dprWeight ?? ''}
                           onChange={(e) =>
                             handleLayerChange(
@@ -997,15 +1080,20 @@ export default function JobCostingDetailModal({
                               e.target.value === '' ? null : parseFloat(e.target.value) || 0
                             )
                           }
-                          placeholder="e.g. 100"
+                          placeholder={isHdpe ? 'Mtr' : 'e.g. 100'}
                           className="w-24 px-2 py-1 text-center bg-white border border-blue-300 rounded font-bold text-blue-700 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs"
                         />
+                        {isHdpe && (
+                          <div className="text-[10px] font-semibold text-blue-800 mt-0.5">
+                            {dprEqKg !== null ? `Mtr (≈ ${dprEqKg} Kg)` : 'Enter in Mtr'}
+                          </div>
+                        )}
                       </td>
                       <td className="p-3 text-right font-black text-blue-900 bg-blue-50/50">
                         {layer.dprValue !== null ? `₹${layer.dprValue.toLocaleString()}` : '—'}
                       </td>
                       <td className="p-3 text-right font-bold text-amber-700 bg-amber-50/40">
-                        {data.manfBoxQty !== null ? `${layer.lessBoxWeightLoss} Kg` : '—'}
+                        {data.manfBoxQty !== null ? `${layer.lessBoxWeightLoss} ${isHdpe ? 'Mtr' : 'Kg'}` : '—'}
                       </td>
                       <td className="p-3 text-right font-black text-amber-900 bg-amber-50/40">
                         {data.manfBoxQty !== null ? `₹${layer.lessBoxValueLoss.toLocaleString()}` : '—'}
@@ -1021,21 +1109,37 @@ export default function JobCostingDetailModal({
                     TOTALS
                   </td>
                   <td className="p-3 text-right font-black">
-                    {Math.round(data.totalAllocatedWeight).toLocaleString()} Kg
+                    {(Math.round(data.totalAllocatedWeight * 100) / 100).toLocaleString()} Kg
+                    {stats.hasHdpeLayer && (
+                      <div className="text-[10px] font-semibold text-teal-700">incl. HDPE Kg</div>
+                    )}
                   </td>
                   <td className="p-3 text-right text-muted-foreground">—</td>
                   <td className="p-3 text-right font-black text-foreground text-sm">
                     ₹{data.totalAllocatedValue.toLocaleString()}
                   </td>
                   <td className="p-3 text-center font-black text-blue-900 bg-blue-100/50">
-                    {stats.hasDpr ? `${Math.round(data.totalDprWeight).toLocaleString()} Kg` : '—'}
+                    {stats.hasDpr ? (
+                      <>
+                        <div>{(Math.round(data.totalDprWeight * 100) / 100).toLocaleString()} Kg</div>
+                        {stats.hasHdpeLayer && (
+                          <div className="text-[10px] font-semibold text-teal-800">incl. HDPE Kg</div>
+                        )}
+                      </>
+                    ) : '—'}
                   </td>
                   <td className="p-3 text-right font-black text-blue-900 bg-blue-100/50 text-sm">
                     {stats.hasDpr ? `₹${data.totalDprValue.toLocaleString()}` : '—'}
                   </td>
                   <td className="p-3 text-right font-black text-amber-900 bg-amber-100/50">
                     {data.manfBoxQty !== null
-                      ? `${data.layers.reduce((sum, l) => sum + (l.lessBoxWeightLoss || 0), 0).toFixed(1)} Kg`
+                      ? `${data.layers.reduce((sum, l) => {
+                          const loss = l.lessBoxWeightLoss || 0;
+                          if (l.isHdpe || isHdpeLayer(l)) {
+                            return sum + hdpeMtrToKg(loss, Number(l.reelSize || 0));
+                          }
+                          return sum + loss;
+                        }, 0).toFixed(1)} Kg`
                       : '—'}
                   </td>
                   <td className="p-3 text-right font-black text-amber-900 bg-amber-100/50 text-sm">
@@ -1061,10 +1165,17 @@ export default function JobCostingDetailModal({
               </div>
 
               <div className="grid grid-cols-2 gap-y-2 pt-1 items-center">
-                <span className="text-slate-700 font-semibold">1. Actual Total DPR Weight:</span>
+                <span className="text-slate-700 font-semibold">
+                  1. Actual Total DPR Weight (All Layers):
+                  {stats.hasDpr && stats.hasHdpeLayer && (
+                    <span className="block text-[10px] font-semibold text-teal-800">
+                      Paper: {stats.paperOnlyDprKg.toLocaleString()} Kg + HDPE: {stats.hdpeDprMtr.toLocaleString()} Mtr → {stats.hdpeDprKg.toLocaleString()} Kg
+                    </span>
+                  )}
+                </span>
                 <span className="text-right font-black text-slate-950">
                   {stats.hasDpr
-                    ? `${Math.round(data.totalDprWeight).toLocaleString()} Kg`
+                    ? `${(Math.round(data.totalDprWeight * 100) / 100).toLocaleString()} Kg`
                     : 'Pending DPR'}
                 </span>
 
@@ -1074,7 +1185,7 @@ export default function JobCostingDetailModal({
                 </span>
 
                 <span className="text-slate-700 font-semibold">
-                  3. Conversion Cost ({Math.round(data.totalDprWeight).toLocaleString()} Kg × ₹{data.conversionRateUsed}/Kg):
+                  3. Conversion Cost ({(Math.round(data.totalDprWeight * 100) / 100).toLocaleString()} Kg × ₹{data.conversionRateUsed}/Kg):
                 </span>
                 <span className="text-right font-black text-amber-700">
                   {stats.hasDpr ? `₹${data.conversionCost.toLocaleString()}` : '—'}

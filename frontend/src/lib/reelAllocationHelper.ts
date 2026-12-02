@@ -1,5 +1,10 @@
 import { getConcurrentPartnerIndices } from './corrugatorPairing';
-import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from './corrugationUtils';
+import {
+  calculateLayerWeight,
+  isHdpeLayer,
+  calculateHdpeConsumption,
+  HDPE_SIZE_MATCH_OFFSETS,
+} from './corrugationUtils';
 
 export const parseReelDate = (reelNo: string | number) => {
   const str = String(reelNo);
@@ -70,7 +75,8 @@ export function buildLayerRequirements(jobCard: any): LayerRequirementItem[] {
           gsm,
           noOfPaper,
           layer,
-          idx
+          idx,
+          snapshot.flute
         );
       }
       return {
@@ -221,6 +227,42 @@ export function computeAutoLayerAllocations(
       }
     }
 
+    // Dedicated HDPE match pass: paperType = HDPE, size offsets [0, -0.5, +0.5, +1.0], no BF filter
+    if (isHdpeLayer(layer)) {
+      for (const offset of HDPE_SIZE_MATCH_OFFSETS) {
+        if (remainingWeight <= 0.1) break;
+        const targetSize = Math.round((reqSize + offset) * 100) / 100;
+
+        const candidates = virtualReels
+          .filter((r) => {
+            if (r.virtualBalance <= 0) return false;
+            if ((r.paperType || '').toUpperCase().trim() !== 'HDPE') return false;
+            if (reqSize > 0 && Math.abs((Number(r.reelSize) || 0) - targetSize) >= 0.01) return false;
+            if (restrictedReelIds.has(r.id)) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            const ageA = parseReelDate(a.reelNumber);
+            const ageB = parseReelDate(b.reelNumber);
+            if (ageA !== ageB) return ageA - ageB;
+            return a.virtualBalance - b.virtualBalance;
+          });
+
+        for (const candidate of candidates) {
+          if (remainingWeight <= 0.1) break;
+          pushReel(candidate, false);
+        }
+      }
+
+      allocations.push({
+        layerIndex: layer.originalIndex,
+        reels: layerReels,
+        isComplete: remainingWeight <= 0.1,
+        isMillOrder: false,
+      });
+      return;
+    }
+
     // Standard match passes + offsets [0, 0.5, 1.0]
     const matchPasses = [{ bf: reqBF, gsm: reqGSM }];
     if (reqBF === 16 && reqGSM === 100) matchPasses.push({ bf: 18, gsm: 120 });
@@ -306,7 +348,7 @@ export function computeAutoLayerAllocations(
 
   const hasUnauthorizedGSM = allocations.some((alloc) => {
     const reqLayer = layerRequirements.find((l) => l.originalIndex === alloc.layerIndex);
-    if (!reqLayer) return false;
+    if (!reqLayer || isHdpeLayer(reqLayer)) return false;
     const reqGSM = Number(reqLayer.gsm);
     return alloc.reels.some((r: any) => {
       const reelGSM = Number(r.gsm);
@@ -321,10 +363,11 @@ export function computeAutoLayerAllocations(
 
   const allOverridesFromPoResolution = allocations.every((alloc) => {
     const reqLayer = layerRequirements.find((l) => l.originalIndex === alloc.layerIndex);
+    const isHdpe = Boolean(reqLayer && isHdpeLayer(reqLayer));
     const reqGSM = Number(reqLayer?.gsm || 0);
     return alloc.reels.every((r: any) => {
       const needsOverride =
-        (r.sizeExcess ?? 0) > 1.0 || (reqGSM > 0 && !isGsmCompatible(reqGSM, Number(r.gsm)));
+        (r.sizeExcess ?? 0) > 1.0 || (!isHdpe && reqGSM > 0 && !isGsmCompatible(reqGSM, Number(r.gsm)));
       return !needsOverride || Boolean(r.fromPoResolution);
     });
   });

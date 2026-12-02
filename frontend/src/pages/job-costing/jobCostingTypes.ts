@@ -8,14 +8,21 @@ export interface JobCostingLayer {
   gsm?: number;
   bf?: number | string;
   paperType?: string;
+  unit?: 'Kg' | 'Mtr';
+  isHdpe?: boolean;
   isFlute?: boolean;
-  baseWeightWithoutFlute?: number; // Raw weight before 40% flute take-up
-  allocatedWeight: number;
-  reelRate: number; // ₹/Kg from inventory or manual
+  fluteCode?: string; // e.g. 'A', 'B', 'C', 'E'
+  fluteFactor?: number; // 1.5 for A Flute (+50%), 1.4 for B Flute (+40%), 1.0 for Liners
+  baseWeightWithoutFlute?: number; // Raw weight before flute take-up (+40% B / +50% A)
+  allocatedWeight: number; // Kg for paper, Mtr for HDPE
+  allocatedWeightKg?: number; // Always Kg (for HDPE: Mtr * reelSize / 500)
+  reelRate: number; // ₹/Kg for paper, ₹/Mtr for HDPE
   allocatedValue: number; // allocatedWeight * reelRate
-  dprWeight: number | null; // Manual entry
+  dprWeight: number | null; // Manual entry (Kg for paper, Mtr for HDPE)
+  dprWeightKg?: number | null; // Always Kg (for HDPE: dprMtr * reelSize / 500)
   dprValue: number | null; // dprWeight * reelRate
-  paperWeightPerBox: number; // allocatedWeight / orderQty
+  paperWeightPerBox: number; // allocatedWeight / orderQty (Kg/box or Mtr/box for HDPE)
+  perBoxCost?: number; // paperWeightPerBox * reelRate (₹/box)
   lessBoxQty: number; // max(0, orderQty - manfBoxQty)
   lessBoxWeightLoss: number; // lessBoxQty * paperWeightPerBox
   lessBoxValueLoss: number; // lessBoxWeightLoss * reelRate

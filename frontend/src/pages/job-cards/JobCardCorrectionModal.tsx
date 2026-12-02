@@ -2,7 +2,14 @@ import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X, Save, Wrench, AlertTriangle, Calculator, TrendingUp, TrendingDown } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../../lib/corrugationUtils';
+import {
+  calculateLayerWeight,
+  isHdpeLayer,
+  calculateHdpeConsumption,
+  isFluteLayer,
+  getLayerFluteType,
+  getFluteTakeUpFactor,
+} from '../../lib/corrugationUtils';
 import { updateJobCard } from '../../lib/supabase/jobCardService';
 import { getReels } from '../../lib/supabase/reelService';
 import { getProducts } from '../../lib/supabase/productService';
@@ -122,7 +129,7 @@ export default function JobCardCorrectionModal({
       const gsmVal = Number(layer.gsm) || 0;
       const w =
         safeReel > 0 && safeCut > 0 && gsmVal > 0 && noOfPaper > 0
-          ? calculateLayerWeight(safeReel, safeCut, gsmVal, noOfPaper, layer, idx)
+          ? calculateLayerWeight(safeReel, safeCut, gsmVal, noOfPaper, layer, idx, flute)
           : 0;
       totalWeight += w;
 
@@ -144,7 +151,7 @@ export default function JobCardCorrectionModal({
       oneBoxWeight,
       recalculatedLayers,
     };
-  }, [orderQty, ups, reelSize, cutSize, layers]);
+  }, [orderQty, ups, reelSize, cutSize, layers, flute]);
 
   // Map of reel rates from inventory (read-only)
   const reelRateMap = useMemo(() => {
@@ -227,6 +234,11 @@ export default function JobCardCorrectionModal({
           ? layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ')
           : String(layer.allocatedReelNumber || ''));
 
+      const isHdpe = isHdpeLayer(layer);
+      const isFlute = isHdpe ? false : isFluteLayer(layer, idx);
+      const fluteCode = isFlute ? getLayerFluteType(flute, idx) : '';
+      const fluteFactor = isFlute ? getFluteTakeUpFactor(layer, idx, flute) : 1.0;
+
       return {
         layerIndex: idx,
         layerName: layer.layerName || `Layer ${idx + 1}`,
@@ -235,8 +247,12 @@ export default function JobCardCorrectionModal({
         gsm,
         bf,
         paperType,
-        isFlute: savedLayer?.isFlute,
-        baseWeightWithoutFlute: savedLayer?.baseWeightWithoutFlute || newReqWt,
+        unit: isHdpe ? 'Mtr' : 'Kg',
+        isHdpe,
+        isFlute,
+        fluteCode,
+        fluteFactor,
+        baseWeightWithoutFlute: isFlute && fluteFactor > 0 ? Math.round((newReqWt / fluteFactor) * 100) / 100 : newReqWt,
         allocatedWeight: newReqWt,
         reelRate,
         allocatedValue: 0,

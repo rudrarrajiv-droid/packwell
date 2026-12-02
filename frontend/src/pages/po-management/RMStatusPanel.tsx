@@ -28,10 +28,11 @@ function calcLayerWeight(
   layerName: string,
   qty: number,
   ups: number,
-  layerIndex?: number
+  layerIndex?: number,
+  fluteType?: string
 ): number {
   const noOfPaper = Math.ceil(qty / (ups > 0 ? ups : 1));
-  return calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, { layerName }, layerIndex);
+  return calculateLayerWeight(reelSize, cutSize, gsm, noOfPaper, { layerName }, layerIndex, fluteType);
 }
 
 type LayerStatus = {
@@ -127,7 +128,7 @@ export default function RMStatusPanel({ productId, orderQty }: Props) {
         };
       }
 
-      const requiredKg = calcLayerWeight(reelSize, cutSize, gsm, layerName, orderQty, ups);
+      const requiredKg = calcLayerWeight(reelSize, cutSize, gsm, layerName, orderQty, ups, idx, product?.flute);
 
       // Concurrent corrugator stand rule: cannot share reel with paired stand
       const partnerIndices = getConcurrentPartnerIndices(idx, totalLayers);

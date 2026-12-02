@@ -130,7 +130,7 @@ export default function JobFinderTab() {
 
         let maxBoxes = 0;
         if (gsm > 0 && reelSize > 0 && cutSize > 0 && availableKg > 0) {
-          const effGsm = getEffectiveGsm(gsm, layer, layerIndex);
+          const effGsm = getEffectiveGsm(gsm, layer, layerIndex, product.flute);
           // weight per box = (reelSize * cutSize * effGsm) / 3100 / 500 / ups
           const weightPerBox = (reelSize * cutSize * effGsm) / 3100 / 500 / ups;
           maxBoxes = weightPerBox > 0 ? Math.floor(availableKg / weightPerBox) : 0;
