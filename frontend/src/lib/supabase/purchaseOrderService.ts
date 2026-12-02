@@ -824,16 +824,24 @@ export const deletePurchaseOrder = async (
   const typedPoRow = poRow as any;
   const poNoTrimmed = (typedPoRow?.po_no || '').trim();
   const customerTrimmed = (typedPoRow?.customer_name || '').trim();
+  const poProductId = (typedPoRow?.product_id_raw || typedPoRow?.resolved_product_id || typedPoRow?.raw_data?.productId || '').trim();
+  const poProductName = (typedPoRow?.product_name || typedPoRow?.raw_data?.productName || '').trim().toLowerCase();
   if (poNoTrimmed) {
     const { data: byPoNoJCs } = await supabase
       .from('job_cards')
-      .select('firestore_document_id, job_card_no, po_id_raw, po_no, customer_name, status, is_archived, deleted_at')
+      .select('firestore_document_id, job_card_no, po_id_raw, po_no, customer_name, product_id_raw, product_name, status, is_archived, deleted_at')
       .is('po_id_raw', null)
       .eq('po_no', poNoTrimmed);
 
     for (const jc of byPoNoJCs || []) {
       const sameCust = !customerTrimmed || (jc.customer_name || '').trim().toLowerCase() === customerTrimmed.toLowerCase();
-      if (sameCust && jc.status !== 'DELETED' && !jc.is_archived && !jc.deleted_at) {
+      const jcProdId = (jc.product_id_raw || '').trim();
+      const jcProdName = (jc.product_name || '').trim().toLowerCase();
+      const sameProduct =
+        (poProductId && jcProdId && poProductId === jcProdId) ||
+        (poProductName && jcProdName && poProductName === jcProdName) ||
+        (!poProductId && !poProductName);
+      if (sameCust && sameProduct && jc.status !== 'DELETED' && !jc.is_archived && !jc.deleted_at) {
         linkedJobCardIds.set(jc.firestore_document_id, jc.job_card_no || jc.firestore_document_id);
       }
     }

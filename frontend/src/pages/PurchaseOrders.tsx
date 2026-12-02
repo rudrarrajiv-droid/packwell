@@ -200,13 +200,26 @@ export default function PurchaseOrders() {
       // Match product
       const product = products.find((p: any) => p.id === po.productId);
 
-      // Match Job Card if already generated
-      const matchingJobCard = allJobCards.find((jc: any) =>
-        jc.status !== 'DELETED' && !jc.isArchived && !jc.deletedAt && (
-          (jc.poId && jc.poId === po.id) ||
-          (jc.poNo && po.poNo && jc.poNo.trim().toLowerCase() === po.poNo.trim().toLowerCase())
-        )
-      );
+      // Match Job Card strictly to this specific PO line item:
+      // 1. When Job Card has poId -> match strictly by poId === po.id (multi-item POs share the same poNo!)
+      // 2. Only when Job Card lacks poId (legacy) -> fall back to poNo + same product (productId or productName)
+      const matchingJobCard = allJobCards.find((jc: any) => {
+        if (jc.status === 'DELETED' || jc.isArchived || jc.deletedAt) return false;
+        if (jc.poId) {
+          return jc.poId === po.id;
+        }
+        const samePoNo = Boolean(
+          jc.poNo && po.poNo && jc.poNo.trim().toLowerCase() === po.poNo.trim().toLowerCase()
+        );
+        if (!samePoNo) return false;
+        const sameProductId = Boolean(jc.productId && po.productId && jc.productId === po.productId);
+        const sameProductName = Boolean(
+          jc.productName &&
+            po.productName &&
+            jc.productName.trim().toLowerCase() === po.productName.trim().toLowerCase()
+        );
+        return sameProductId || sameProductName;
+      });
 
       // Compute live RM paper availability + linked Job Card allocation + 3 alternate resolution options
       const rmStatus = computePORMStatus(po, product, reels, matchingJobCard);
@@ -1054,8 +1067,8 @@ export default function PurchaseOrders() {
 
       {/* Step 4: Printable / PDF Job Card Overlay */}
       {printingJobCard && (
-        <div className="fixed inset-0 z-[200] bg-slate-900/90 backdrop-blur-md flex flex-col p-4 sm:p-6 overflow-hidden animate-fade-in">
-          <div className="flex items-center justify-between pb-4 border-b border-white/10 shrink-0">
+        <div className="fixed inset-0 z-[200] bg-slate-900/90 backdrop-blur-md flex flex-col p-4 sm:p-6 overflow-hidden animate-fade-in print:static print:bg-white print:p-0 print:m-0 print:overflow-visible print:block print:h-auto">
+          <div className="flex items-center justify-between pb-4 border-b border-white/10 shrink-0 no-print">
             <div>
               <h2 className="text-xl font-bold text-white flex items-center gap-2">
                 <Printer className="w-5 h-5 text-primary" />
@@ -1091,7 +1104,7 @@ export default function PurchaseOrders() {
           </div>
 
           <div className="flex-1 p-6 overflow-y-auto flex justify-center pb-16 no-print-bg print:p-0 print:m-0 print:overflow-visible print:block print:h-auto">
-            <div className="bg-white text-black shadow-2xl rounded-lg overflow-hidden max-w-[210mm] w-full p-4 print:shadow-none print:m-0 print:p-0">
+            <div className="bg-white text-black shadow-2xl rounded-lg overflow-hidden max-w-[210mm] w-full p-4 print:shadow-none print:m-0 print:p-0 print:max-w-full print:overflow-visible print:rounded-none">
               <PrintableJobCard jobCard={printingJobCard} />
             </div>
           </div>

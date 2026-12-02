@@ -27,10 +27,14 @@ export async function downloadJobCardPDF({
   const originalMaxWidth = element.style.maxWidth;
   const originalMinHeight = element.style.minHeight;
 
+  const originalZoom = element.style.getPropertyValue('--jc-print-zoom');
+
   try {
-    // Lock explicit width for html2canvas rendering
+    // Lock explicit A4-proportioned width and clear CSS zoom so html2canvas captures 1:1 clean A4 bitmap
     element.style.width = '794px';
     element.style.maxWidth = '794px';
+    element.style.minHeight = '1065px';
+    element.style.setProperty('--jc-print-zoom', '1');
 
     // Wait slightly to ensure any lazy images/fonts are flushed
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -93,5 +97,10 @@ export async function downloadJobCardPDF({
     element.style.width = originalWidth;
     element.style.maxWidth = originalMaxWidth;
     element.style.minHeight = originalMinHeight;
+    if (originalZoom) {
+      element.style.setProperty('--jc-print-zoom', originalZoom);
+    } else {
+      element.style.removeProperty('--jc-print-zoom');
+    }
   }
 }

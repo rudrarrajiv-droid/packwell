@@ -172,12 +172,12 @@ export const lookupAutoSaleRate = (
     const byNameAndCust =
       jcItemName && jcCustName
         ? finishGoods.find(
-            (fg) =>
-              fg &&
-              String(fg.productName || '').trim().toLowerCase() === jcItemName &&
-              String(fg.customerName || '').trim().toLowerCase() === jcCustName &&
-              Number(fg.rate) > 0
-          )
+          (fg) =>
+            fg &&
+            String(fg.productName || '').trim().toLowerCase() === jcItemName &&
+            String(fg.customerName || '').trim().toLowerCase() === jcCustName &&
+            Number(fg.rate) > 0
+        )
         : undefined;
     if (byNameAndCust) {
       return { rate: Number(byNameAndCust.rate), source: 'FINISH_GOODS' };
@@ -185,11 +185,11 @@ export const lookupAutoSaleRate = (
 
     const byNameOnly = jcItemName
       ? finishGoods.find(
-          (fg) =>
-            fg &&
-            String(fg.productName || '').trim().toLowerCase() === jcItemName &&
-            Number(fg.rate) > 0
-        )
+        (fg) =>
+          fg &&
+          String(fg.productName || '').trim().toLowerCase() === jcItemName &&
+          Number(fg.rate) > 0
+      )
       : undefined;
     if (byNameOnly) {
       return { rate: Number(byNameOnly.rate), source: 'FINISH_GOODS' };
@@ -202,16 +202,16 @@ export const lookupAutoSaleRate = (
       (jcProductId ? products.find((p) => p && p.id === jcProductId) : undefined) ||
       (jcItemName && jcCustName
         ? products.find(
-            (p) =>
-              p &&
-              String(p.itemName || '').trim().toLowerCase() === jcItemName &&
-              String(p.customerName || '').trim().toLowerCase() === jcCustName
-          )
+          (p) =>
+            p &&
+            String(p.itemName || '').trim().toLowerCase() === jcItemName &&
+            String(p.customerName || '').trim().toLowerCase() === jcCustName
+        )
         : undefined) ||
       (jcItemName
         ? products.find(
-            (p) => p && String(p.itemName || '').trim().toLowerCase() === jcItemName
-          )
+          (p) => p && String(p.itemName || '').trim().toLowerCase() === jcItemName
+        )
         : undefined);
 
     if (prod) {
@@ -232,7 +232,12 @@ export const lookupAutoSaleRate = (
     }
 
     const poByNo = jobCardOrIdentity.poNo
-      ? purchaseOrders.find((po) => po && po.poNo === jobCardOrIdentity.poNo && Number(po.rate) > 0)
+      ? purchaseOrders.find((po) => {
+        if (!po || po.poNo !== jobCardOrIdentity.poNo || !(Number(po.rate) > 0)) return false;
+        if (jcProductId && po.productId) return po.productId === jcProductId;
+        if (jcItemName && po.productName) return po.productName.trim().toLowerCase() === jcItemName;
+        return true;
+      })
       : undefined;
     if (poByNo) {
       return { rate: Number(poByNo.rate), source: 'PO' };
@@ -240,8 +245,8 @@ export const lookupAutoSaleRate = (
 
     const poByProd = jcProductId
       ? purchaseOrders.find(
-          (po) => po && !po.isArchived && po.productId === jcProductId && Number(po.rate) > 0
-        )
+        (po) => po && !po.isArchived && po.productId === jcProductId && Number(po.rate) > 0
+      )
       : undefined;
     if (poByProd) {
       return { rate: Number(poByProd.rate), source: 'PO' };
@@ -334,8 +339,8 @@ export const calculateFullJobCosting = (
     saleRatePerBox !== null && saleRatePerBox !== undefined && Number(saleRatePerBox) > 0
       ? Number(saleRatePerBox)
       : saleRatePerBox === 0
-      ? 0
-      : null;
+        ? 0
+        : null;
 
   const totalSaleValue =
     manfBoxQty !== null && cleanSaleRate !== null && cleanSaleRate > 0
@@ -477,9 +482,9 @@ export const buildJobCostingData = (
         String(savedLayer!.paperType || '').trim() !== String(paperType || '').trim());
     const allocSpecMismatch = Boolean(
       isCorrectedJobCard &&
-        firstAlloc &&
-        ((Number(firstAlloc.gsm || 0) > 0 && Number(firstAlloc.gsm || 0) !== gsm) ||
-          (firstAlloc.bf && String(firstAlloc.bf).trim() !== String(bf || '').trim()))
+      firstAlloc &&
+      ((Number(firstAlloc.gsm || 0) > 0 && Number(firstAlloc.gsm || 0) !== gsm) ||
+        (firstAlloc.bf && String(firstAlloc.bf).trim() !== String(bf || '').trim()))
     );
 
     let reelRate = specChanged ? 0 : savedLayer?.reelRate;

@@ -1,7 +1,38 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../../lib/corrugationUtils';
 
 export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const computePrintZoom = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const prevMinHeight = el.style.minHeight;
+      el.style.minHeight = '0px';
+      el.style.setProperty('--jc-print-zoom', '1');
+
+      const width = el.clientWidth || 756;
+      const naturalHeight = el.scrollHeight;
+      // 200mm x 287mm usable A4 area (5mm margins) -> cap strictly at 1.37 (~274mm at 200mm width) so Page 2 never triggers
+      const maxFitHeight = width * 1.37;
+      const zoom = naturalHeight > maxFitHeight
+        ? Math.max(0.62, Math.floor((maxFitHeight / naturalHeight) * 1000) / 1000)
+        : 1;
+
+      el.style.minHeight = prevMinHeight;
+      el.style.setProperty('--jc-print-zoom', String(zoom));
+    };
+
+    computePrintZoom();
+    window.addEventListener('beforeprint', computePrintZoom);
+    window.addEventListener('resize', computePrintZoom);
+    return () => {
+      window.removeEventListener('beforeprint', computePrintZoom);
+      window.removeEventListener('resize', computePrintZoom);
+    };
+  }, [jobCard]);
+
   if (!jobCard) return null;
   const product = jobCard.productSnapshot;
   const roundWeight = (w: any) => Math.round(Number(w) || 0);
@@ -78,14 +109,15 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
 
   return (
     <div 
+      ref={containerRef}
       id="job-card-print-area" 
-      className="print-view-container w-full max-w-[200mm] sm:w-[200mm] flex flex-col mx-auto bg-white text-black p-2 sm:p-2.5 font-sans leading-tight box-border relative print:w-full print:max-w-full print:p-0 print:m-0"
+      className="print-view-container w-full max-w-[200mm] sm:w-[200mm] min-h-[272mm] flex flex-col mx-auto bg-white text-black p-2 sm:p-2.5 font-sans leading-tight box-border relative print:w-full print:max-w-full print:p-0 print:m-0"
     >
       <style dangerouslySetInnerHTML={{ __html: `
         @media print {
           @page {
             size: A4 portrait;
-            margin: 5mm 6mm 5mm 6mm;
+            margin: 5mm 5mm 5mm 5mm;
           }
           body {
             margin: 0 !important;
@@ -94,16 +126,23 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
             print-color-adjust: exact !important;
           }
           #job-card-print-area {
-            width: 100% !important;
-            max-width: 100% !important;
-            min-height: auto !important;
+            position: relative !important;
+            left: auto !important;
+            top: auto !important;
+            width: calc(100% / var(--jc-print-zoom, 1)) !important;
+            max-width: none !important;
+            min-height: calc(272mm / var(--jc-print-zoom, 1)) !important;
+            height: auto !important;
+            zoom: var(--jc-print-zoom, 1);
             padding: 0 !important;
-            margin: 0 auto !important;
+            margin: 0 !important;
+            box-sizing: border-box !important;
             box-shadow: none !important;
             border: none !important;
             overflow: visible !important;
             page-break-after: avoid !important;
             page-break-inside: avoid !important;
+            break-inside: avoid !important;
           }
         }
       `}} />
@@ -126,61 +165,63 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
           </div>
         </div>
         <div className="text-center">
-          <h1 className="text-lg font-black uppercase tracking-wider mb-0.5">Job Card</h1>
-          <p className="font-bold text-gray-700 text-xs">PACKWELL INDIA</p>
+          <h1 className="text-xl font-black uppercase tracking-wider mb-0.5">Job Card</h1>
+          <p className="font-bold text-gray-800 text-xs">PACKWELL INDIA</p>
         </div>
         <div className="text-right flex flex-col justify-start h-full pt-0.5">
-          <div className="text-[10px] font-bold text-gray-600 mb-0.5 uppercase tracking-wide">DOCUMENT NO. : F/QA/016</div>
+          <div className="text-[10.5px] font-bold text-gray-700 mb-0.5 uppercase tracking-wide">DOCUMENT NO. : F/QA/016</div>
         </div>
       </div>
 
-      {/* CUSTOMER + PRODUCT + DIMENSIONS BANNER */}
-      <div className={`mb-1.5 bg-gray-100 border border-black p-1.5 text-center relative ${isDense ? 'text-[10px]' : 'text-xs'}`}>
-        <div className="absolute top-1 left-1.5 text-[10px] font-bold text-gray-800 uppercase text-left">
-          Job Card No. : <span className="font-extrabold">{jobCard.jobCardNo}</span>
+      {/* CUSTOMER + PRODUCT + DIMENSIONS BANNER (BIG & CLEAR FOR LABOUR) */}
+      <div className={`mb-2 bg-gray-100 border-2 border-black px-2.5 py-2 text-center relative ${isDense ? 'text-xs' : 'text-[13px]'}`}>
+        <div className="flex items-center justify-between mb-1 pb-1 border-b border-black/30">
+          <div className="text-[13px] font-black text-black uppercase text-left">
+            JOB CARD NO. : <span className="text-[14px] px-1.5 py-0.5 bg-white border border-black rounded">{jobCard.jobCardNo}</span>
+          </div>
+          <div className="text-[12px] font-black text-gray-900 uppercase text-right">
+            DATE : {new Date(jobCard.targetDate || jobCard.createdAt).toLocaleDateString('en-GB')}
+          </div>
         </div>
-        <div className="absolute top-1 right-1.5 text-[10px] font-bold text-gray-800 uppercase text-right">
-          Date : {new Date(jobCard.targetDate || jobCard.createdAt).toLocaleDateString('en-GB')}
+        <div className="mb-0.5 uppercase leading-snug">
+          <span className="text-gray-600 font-bold mr-1.5 text-[11.5px]">CUSTOMER:</span>
+          <span className="font-black text-black text-[13.5px]">{jobCard.customerName || '-'}</span>
         </div>
-        <div className="mb-0.5 uppercase mt-0.5">
-          <span className="text-gray-500 font-semibold mr-1">CUSTOMER NAME:</span>
-          <span className="font-extrabold text-gray-900">{jobCard.customerName || '-'}</span>
+        <div className="mb-0.5 uppercase leading-snug">
+          <span className="text-gray-600 font-bold mr-1.5 text-[11.5px]">ITEM NAME:</span>
+          <span className="font-black text-black text-[14.5px] tracking-tight">{jobCard.productName}</span>
         </div>
-        <div className="mb-0.5 uppercase">
-          <span className="text-gray-500 font-semibold mr-1">ITEM NAME:</span>
-          <span className="font-extrabold text-gray-900">{jobCard.productName}</span>
-        </div>
-        <div className="uppercase">
-          <span className="text-gray-500 font-semibold mr-1">DIMENSIONS:</span>
-          <span className="font-extrabold text-gray-900">{product?.length}(L) X {product?.width}(W) X {product?.height}(H) MM</span>
+        <div className="uppercase leading-snug">
+          <span className="text-gray-600 font-bold mr-1.5 text-[11.5px]">DIMENSIONS:</span>
+          <span className="font-black text-black text-[13.5px]">{product?.length}(L) X {product?.width}(W) X {product?.height}(H) MM</span>
         </div>
       </div>
 
-      {/* REQUIRED PRINT SEQUENCE (14 POINTS) */}
-      <div className={`grid grid-cols-2 gap-x-6 mb-1.5 border border-black p-1.5 ${isDense ? 'gap-y-0.5 text-[10px]' : 'gap-y-1 text-[10.5px]'}`}>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">1. No of Boxes:</span>
-          <span className="font-bold uppercase">{jobCard.orderQty ? `${jobCard.orderQty} BOXES` : '-'}</span>
+      {/* REQUIRED PRINT SEQUENCE (14 POINTS — LARGE BOLD TEXT FOR PLANT LABOUR) */}
+      <div className={`grid grid-cols-2 gap-x-5 mb-2 border-2 border-black px-2.5 py-2 ${isDense ? 'gap-y-1 text-[11.5px]' : 'gap-y-1.5 text-[12.5px]'}`}>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">1. No of Boxes:</span>
+          <span className="font-black text-black text-[13.5px] uppercase">{jobCard.orderQty ? `${jobCard.orderQty} BOXES` : '-'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">2. Box Type:</span>
-          <span className="font-bold uppercase">{product?.boxType || '-'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">2. Box Type:</span>
+          <span className="font-black text-black text-[13px] uppercase">{product?.boxType || '-'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">3. Reel Size:</span>
-          <span className="font-bold">{product?.reelSize}"</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">3. Reel Size:</span>
+          <span className="font-black text-black text-[13.5px]">{product?.reelSize}"</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">4. Cut Size:</span>
-          <span className="font-bold">{product?.cutSize}"</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">4. Cut Size:</span>
+          <span className="font-black text-black text-[13.5px]">{product?.cutSize}"</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">5. Paper Quantity:</span>
-          <span className="font-bold">{jobCard.paperQuantity ? `${jobCard.paperQuantity} Paper` : '-'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">5. Paper Qty:</span>
+          <span className="font-black text-black text-[13.5px]">{jobCard.paperQuantity ? `${jobCard.paperQuantity} Paper` : '-'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">6. Ply Quantity:</span>
-          <span className="font-bold text-right">
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">6. Ply Qty:</span>
+          <span className="font-black text-black text-[13px] text-right">
             {(() => {
               const ups = Number(product?.ups) || 1;
               const ply = Number(product?.ply) || 0;
@@ -223,37 +264,37 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
             })()}
           </span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">7. Ply & Flute:</span>
-          <span className="font-bold">{product?.ply} Ply / '{product?.flute}' Flute</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">7. Ply &amp; Flute:</span>
+          <span className="font-black text-black text-[13px]">{product?.ply} Ply / '{product?.flute}' Flute</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">8. Color:</span>
-          <span className="font-bold uppercase">{product?.color || 'Plain'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">8. Color:</span>
+          <span className="font-black text-black text-[13px] uppercase">{product?.color || 'Plain'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">9. Creasing:</span>
-          <span className="font-bold uppercase">{product?.creasing || '-'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">9. Creasing:</span>
+          <span className="font-black text-black text-[13px] uppercase">{product?.creasing || '-'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">10. Die Number:</span>
-          <span className="font-bold uppercase">{product?.creasing === 'DIE' ? (product?.dieNo || '-') : 'N/A'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">10. Die Number:</span>
+          <span className="font-black text-black text-[13px] uppercase">{product?.creasing === 'DIE' ? (product?.dieNo || '-') : 'N/A'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">11. UPS:</span>
-          <span className="font-bold">{product?.ups || 1}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">11. UPS:</span>
+          <span className="font-black text-black text-[13.5px]">{product?.ups || 1}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">12. Pin / Pasting:</span>
-          <span className="font-bold uppercase">{product?.pinPasting || '-'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-300 pb-0.5">
+          <span className="font-bold text-gray-700">12. Pin / Pasting:</span>
+          <span className="font-black text-black text-[13px] uppercase">{product?.pinPasting || '-'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">13. Pin Type:</span>
-          <span className="font-bold uppercase">{product?.pinType || '-'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-200 pb-0.5">
+          <span className="font-bold text-gray-700">13. Pin Type:</span>
+          <span className="font-black text-black text-[13px] uppercase">{product?.pinType || '-'}</span>
         </div>
-        <div className="flex justify-between border-b border-gray-200 pb-0.5">
-          <span className="font-bold text-gray-600">14. Pin Quantity:</span>
-          <span className="font-bold uppercase">{product?.pinQty || '-'}</span>
+        <div className="flex justify-between items-baseline border-b border-gray-200 pb-0.5">
+          <span className="font-bold text-gray-700">14. Pin Quantity:</span>
+          <span className="font-black text-black text-[13.5px] uppercase">{product?.pinQty || '-'}</span>
         </div>
       </div>
 
@@ -483,23 +524,32 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
         </table>
       </div>
 
-      {/* LINE CLEARANCE - COMFORTABLE WORKING HEIGHT WHEN SPACE ALLOWS */}
-      <div className="mb-1.5">
+      {/* LINE CLEARANCE - FIXED COMPACT HEADER, COMFORTABLE WRITING ROWS */}
+      <div className="mb-1.5 shrink-0">
         <h3 className="font-bold text-[10.5px] uppercase mb-0.5 bg-gray-100 p-0.5 border-y border-black">
           Line Clearance
         </h3>
         <table className="w-full text-left border-collapse border border-black text-[9px]">
           <thead>
             <tr className="bg-gray-50">
-              <th className="border border-black p-0.5 w-[25%]">Production Department</th>
-              <th className="border border-black p-0.5 w-[20%] text-center">Production Quantity</th>
-              <th className="border border-black p-0.5 w-[30%] text-center">Operator Name</th>
-              <th className="border border-black p-0.5 w-[25%] text-center">Sign</th>
+              <th className="border border-black px-1.5 py-1 w-[25%]">Production Department</th>
+              <th className="border border-black px-1.5 py-1 w-[20%] text-center">Production Quantity</th>
+              <th className="border border-black px-1.5 py-1 w-[30%] text-center">Operator Name</th>
+              <th className="border border-black px-1.5 py-1 w-[25%] text-center">Sign</th>
             </tr>
           </thead>
           <tbody>
             {['CORRUGATION M/C', 'PAPER CUTTING M/C', 'PASTING M/C', 'ROTARY / DIE M/C', 'RS4 M/C', 'FG'].map((dept, i) => (
-              <tr key={i} className={isDense ? 'h-5' : 'h-7 sm:h-8'}>
+              <tr
+                key={i}
+                className={
+                  isDense
+                    ? 'h-5'
+                    : layerCount <= 3 && !hasAltDeckle && !hasMillOrder
+                    ? 'h-8'
+                    : 'h-6'
+                }
+              >
                 <td className="border border-black px-1.5 py-0.5 font-bold whitespace-nowrap align-middle">{dept}</td>
                 <td className="border border-black p-0.5"></td>
                 <td className="border border-black p-0.5"></td>
@@ -511,19 +561,19 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
       </div>
 
       {/* INSTRUCTIONS / REMARKS */}
-      {hasRemarks && (
-        <div className="mb-1.5 p-1 border border-black min-h-[22px]">
-          <h3 className="font-bold text-[9.5px] mb-0.5">Remarks / Special Instructions:</h3>
+      <div className={`mb-1.5 p-1.5 border border-black shrink-0 ${isDense ? 'min-h-[22px]' : 'flex-1 min-h-[28px] max-h-[80px]'}`}>
+        <h3 className="font-bold text-[9.5px] mb-0.5">Remarks / Special Instructions:</h3>
+        {hasRemarks && (
           <div className="text-[8.5px] whitespace-pre-wrap space-y-0.5 leading-tight">
             {remarkList.map((text, idx) => (
               <p key={idx}>{text}</p>
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* PREPARED / CHECKED / PRODUCTION HEAD - NATURALLY PLACED WITHOUT THE 11CM VOID */}
-      <div className={`grid grid-cols-3 gap-6 text-center text-gray-800 font-bold uppercase text-[9.5px] break-inside-avoid ${isDense ? 'mt-2 pt-1' : 'mt-4 sm:mt-6 pt-2'}`}>
+      {/* PREPARED / CHECKED / PRODUCTION HEAD - ANCHORED TO BOTTOM OF A4 */}
+      <div className="grid grid-cols-3 gap-6 text-center text-gray-800 font-bold uppercase text-[9.5px] break-inside-avoid mt-auto pt-3 shrink-0">
         <div className="border-t border-black pt-1">
           Prepared By<br />
           <span className="font-normal text-[10px] uppercase">MR. SHUBHAM CHAUHAN</span>

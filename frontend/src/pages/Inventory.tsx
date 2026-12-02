@@ -1987,9 +1987,9 @@ export default function Inventory() {
 
       {/* Printable Job Card Preview Modal */}
       {viewingJobCard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
-          <div className="bg-card w-full max-w-4xl max-h-[92vh] rounded-xl shadow-2xl border border-border flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-secondary/30">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in print:static print:bg-white print:p-0 print:m-0 print:overflow-visible print:block">
+          <div className="bg-card w-full max-w-4xl max-h-[92vh] rounded-xl shadow-2xl border border-border flex flex-col overflow-hidden print:shadow-none print:border-none print:max-w-full print:max-h-none print:overflow-visible print:rounded-none print:block">
+            <div className="px-6 py-4 border-b border-border flex items-center justify-between bg-secondary/30 no-print">
               <div className="flex items-center gap-2">
                 <Printer className="w-5 h-5 text-primary" />
                 <h3 className="font-bold text-foreground">
@@ -2028,8 +2028,8 @@ export default function Inventory() {
                 </button>
               </div>
             </div>
-            <div className="p-6 overflow-y-auto flex-1 bg-gray-100 flex justify-center">
-              <div className="max-w-[210mm] w-full bg-white p-4 rounded-lg shadow-sm">
+            <div className="p-6 overflow-y-auto flex-1 bg-gray-100 flex justify-center print:p-0 print:m-0 print:bg-white print:overflow-visible print:block">
+              <div className="max-w-[210mm] w-full bg-white p-4 rounded-lg shadow-sm print:shadow-none print:p-0 print:m-0 print:max-w-full print:rounded-none">
                 <PrintableJobCard jobCard={viewingJobCard} />
               </div>
             </div>

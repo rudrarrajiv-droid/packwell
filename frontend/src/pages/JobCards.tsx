@@ -8,6 +8,8 @@ import { getAllJobCards, getNextJobCardNumber, updateJobCard, executeJobCardTran
 import { getProducts } from '../lib/supabase/productService';
 import { getCustomers } from '../lib/supabase/customerService';
 import { getPurchaseOrders } from '../lib/supabase/purchaseOrderService';
+import { getReels } from '../lib/supabase/reelService';
+import { computeAutoLayerAllocations } from '../lib/reelAllocationHelper';
 import { useAuth } from '../contexts/AuthContext';
 import { exportToExcel, exportToPDF } from '../lib/exportUtils';
 import PrintableJobCard from './job-cards/PrintableJobCard';
@@ -249,7 +251,7 @@ export default function JobCards() {
           </div>
           
           <div className="flex-1 p-8 overflow-y-auto flex justify-center pb-20 no-print-bg print:p-0 print:m-0 print:overflow-visible print:block print:h-auto">
-            <div className="bg-white shadow-2xl overflow-hidden print-view-container max-w-[210mm] w-full p-4 print:shadow-none print:m-0 print:p-0">
+            <div className="bg-white shadow-2xl overflow-hidden max-w-[210mm] w-full p-4 print:shadow-none print:m-0 print:p-0 print:max-w-full print:overflow-visible">
               <PrintableJobCard jobCard={printingJobCard} />
             </div>
           </div>
@@ -699,6 +701,11 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
     },
   });
 
+  const { data: reelsData = [] } = useQuery({
+    queryKey: ['reels'],
+    queryFn: () => getReels() as Promise<any[]>,
+  });
+
   // For new job cards, ONLY allow POs linked to active (26/11/2026+) products
   const availablePurchaseOrders = useMemo(() => {
     if (isEditMode) return purchaseOrders;
@@ -889,41 +896,137 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
   const [step, setStep] = useState<1 | 2>(1);
   const [draftPayload, setDraftPayload] = useState<any>(null);
 
+  const activePoResolution = useMemo(() => {
+    return (
+      selectedPo?.raw_data?.rmResolution ||
+      selectedPo?.rawData?.rmResolution ||
+      initialPo?.raw_data?.rmResolution ||
+      initialPo?.rawData?.rmResolution ||
+      null
+    );
+  }, [selectedPo, initialPo]);
+
+  const persistJobCard = async (
+    basePayload: any,
+    allocatedLayers: any[] | null,
+    requiresApproval?: boolean,
+    approvalReason?: string,
+    forceSkipped?: boolean
+  ) => {
+    const status = requiresApproval ? 'PENDING APPROVAL' : 'PENDING';
+    const approvalExpiresAt = requiresApproval
+      ? new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()
+      : null;
+
+    const finalPayload = {
+      ...basePayload,
+      productSnapshot: {
+        ...basePayload.productSnapshot,
+        layers: allocatedLayers || basePayload.productSnapshot.layers,
+      },
+      status,
+      reelAllocationSkipped: forceSkipped !== undefined ? forceSkipped : allocatedLayers === null,
+      ...(requiresApproval && {
+        approvalReason,
+        approvalRequestedBy: user?.name,
+        approvalRequestedAt: new Date().toISOString(),
+        approvalExpiresAt,
+        approvalStatus: 'PENDING',
+      }),
+      ...(!requiresApproval && {
+        approvalReason: null,
+        approvalRequestedBy: null,
+        approvalRequestedAt: null,
+        approvalExpiresAt: null,
+        approvalStatus: null,
+      }),
+    };
+
+    const jobId = await executeJobCardTransaction(
+      isEditMode ? initialData?.id : null,
+      finalPayload,
+      isEditMode ? initialData : null,
+      user?.name
+    );
+
+    onSuccess({ id: jobId, ...finalPayload });
+  };
+
   const onSubmit = async (data: any) => {
     if (!activeProductData) return;
-    
-    const orderQty = Number(data.orderQty);
-    
-    const poResolution = selectedPo?.raw_data?.rmResolution || selectedPo?.rawData?.rmResolution || initialPo?.raw_data?.rmResolution || initialPo?.rawData?.rmResolution || null;
 
-    // Construct final payload
+    const orderQty = Number(data.orderQty);
+    const poResolution = activePoResolution;
+
     const jobCardPayload = {
       jobCardNo: data.jobCardNo,
       targetDate: data.targetDate,
-      
+
       poId: selectedPo ? selectedPo.id : null,
       poNo: selectedPo ? selectedPo.poNo : null,
-      
+
       customerId: activeProductData.customerId,
       customerName: activeProductData.customerName,
       productId: activeProductData.id || activeProductData.productId,
       productName: activeProductData.itemName,
-      
+
       orderQty,
       oneBoxWeight: liveCalculations?.oneBoxWeight || 0,
       totalWeight: liveCalculations?.totalWeight || 0,
       paperQuantity: liveCalculations?.noOfPaper || 0,
       plyQuantity: liveCalculations?.noOfPaper || 0,
-      
+
       priority: data.priority || 'Normal',
       remarks: data.remarks || '',
       rmResolution: poResolution,
-      
+
       productSnapshot: {
         ...activeProductData,
-        layers: liveCalculations?.layers || activeProductData.layers || []
+        layers: liveCalculations?.layers || activeProductData.layers || [],
       },
     };
+
+    // If PO Management ALREADY resolved paper shortage (Mill Order OR Alternate Reel), do NOT prompt again unnecessarily
+    if (!isEditMode && poResolution) {
+      const resType = poResolution.type;
+      const isResolvedInPo =
+        resType === 'RM_ORDERED' ||
+        resType === 'ALTERNATE_DECKLE' ||
+        resType === 'COMBINED_RESOLUTION';
+
+      if (isResolvedInPo) {
+        try {
+          const latestReels = (reelsData && reelsData.length > 0 ? reelsData : await getReels()) as any[];
+          const autoResult = computeAutoLayerAllocations(jobCardPayload, latestReels);
+
+          // Case 1: Pure Mill Order -> skip reel allocation completely (paper not yet arrived)
+          if (resType === 'RM_ORDERED' || (autoResult.hasMillOrderLayers && autoResult.allNonMillComplete)) {
+            await persistJobCard(jobCardPayload, autoResult.updatedLayers, false, undefined, true);
+            return;
+          }
+
+          // Case 2: Alternate Deckle (or Combined) fully satisfied -> reserve once automatically, go straight to Print/PDF
+          const noUnapprovedOverride =
+            hasRole('ADMIN') ||
+            (!autoResult.hasOversizeReel && !autoResult.hasUnauthorizedGSM) ||
+            autoResult.allOverridesFromPoResolution;
+
+          if (autoResult.allNonMillComplete && noUnapprovedOverride) {
+            await persistJobCard(
+              jobCardPayload,
+              autoResult.updatedLayers,
+              false,
+              undefined,
+              autoResult.hasMillOrderLayers
+            );
+            return;
+          }
+        } catch (err: any) {
+          alert(err?.message || 'Failed to save job card');
+          return;
+        }
+      }
+    }
 
     setDraftPayload(jobCardPayload);
     setStep(2);
@@ -932,49 +1035,7 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
   const handleFinalSave = async (allocatedLayers: any[] | null, requiresApproval?: boolean, approvalReason?: string) => {
     try {
       if (!draftPayload) return;
-
-      // Phase 3: Set status based on whether approval is needed
-      const status = requiresApproval ? 'PENDING APPROVAL' : 'PENDING';
-
-      // 2-day expiry: if PENDING APPROVAL, set expiry timestamp
-      const approvalExpiresAt = requiresApproval
-        ? new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString()
-        : null;
-
-      const finalPayload = {
-        ...draftPayload,
-        productSnapshot: {
-          ...draftPayload.productSnapshot,
-          layers: allocatedLayers || draftPayload.productSnapshot.layers
-        },
-        status,
-        reelAllocationSkipped: allocatedLayers === null ? true : false,
-        ...(requiresApproval && {
-          approvalReason,
-          approvalRequestedBy: user?.name,
-          approvalRequestedAt: new Date().toISOString(),
-          approvalExpiresAt,
-          approvalStatus: 'PENDING'
-        }),
-        ...(!requiresApproval && {
-          approvalReason: null,
-          approvalRequestedBy: null,
-          approvalRequestedAt: null,
-          approvalExpiresAt: null,
-          approvalStatus: null
-        })
-      };
-
-      let jobId = initialData?.id;
-
-      jobId = await executeJobCardTransaction(
-        isEditMode ? jobId : null,
-        finalPayload,
-        isEditMode ? initialData : null,
-        user?.name
-      );
-
-      onSuccess({ id: jobId, ...finalPayload });
+      await persistJobCard(draftPayload, allocatedLayers, requiresApproval, approvalReason);
     } catch (error: any) {
       alert(error.message || 'Failed to save job card');
     }
@@ -1499,7 +1560,11 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
               )}
             >
               {isSubmitting && <CircleDashed className="w-4 h-4 mr-2 animate-spin" />}
-              Next: Proceed to Allocation
+              {!isEditMode && activePoResolution?.type === 'RM_ORDERED'
+                ? 'Create Job Card (Mill Order)'
+                : !isEditMode && (activePoResolution?.type === 'ALTERNATE_DECKLE' || activePoResolution?.type === 'COMBINED_RESOLUTION')
+                ? 'Create Job Card & Allocate PO Reels'
+                : 'Next: Proceed to Allocation'}
             </button>
           </div>
         </div>

@@ -1054,9 +1054,9 @@ export default function JobCosting() {
 
       {/* Production Job Card View & Print Modal */}
       {viewingJobCard && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between p-4 border-b border-gray-200 bg-gray-50">
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto print:static print:bg-white print:p-0 print:m-0 print:overflow-visible print:block">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 print:shadow-none print:max-w-full print:max-h-none print:overflow-visible print:rounded-none print:block">
+            <div className="flex items-center justify-between p-4 border-b border-gray-200 bg-gray-50 no-print">
               <div className="flex items-center gap-2">
                 <FileText className="w-5 h-5 text-blue-600" />
                 <h2 className="text-lg font-bold text-gray-900">
@@ -1095,8 +1095,8 @@ export default function JobCosting() {
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto p-6 bg-gray-100 flex justify-center" id="print-job-card-modal">
-              <div className="max-w-[210mm] w-full bg-white p-4 rounded-lg shadow-sm">
+            <div className="flex-1 overflow-y-auto p-6 bg-gray-100 flex justify-center print:p-0 print:m-0 print:bg-white print:overflow-visible print:block" id="print-job-card-modal">
+              <div className="max-w-[210mm] w-full bg-white p-4 rounded-lg shadow-sm print:shadow-none print:p-0 print:m-0 print:max-w-full print:rounded-none">
                 <PrintableJobCard jobCard={viewingJobCard} />
               </div>
             </div>

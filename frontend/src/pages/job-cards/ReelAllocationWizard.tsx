@@ -5,7 +5,8 @@ import { Zap, CircleDashed, CheckCircle2, AlertTriangle, Search, X, Plus, Trash2
 import { cn } from '../../lib/utils';
 import { isJobCardAllocationComplete } from '../JobCards';
 import { getConcurrentPartnerIndices, getLayerStandDescription } from '../../lib/corrugatorPairing';
-import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../../lib/corrugationUtils';
+import { isHdpeLayer } from '../../lib/corrugationUtils';
+import { buildLayerRequirements, computeAutoLayerAllocations } from '../../lib/reelAllocationHelper';
 
 interface ReelAllocationWizardProps {
   jobCard: any;
@@ -14,14 +15,6 @@ interface ReelAllocationWizardProps {
   isAdmin: boolean;
   onSkip?: () => void;
 }
-
-const parseReelDate = (reelNo: string | number) => {
-  const str = String(reelNo);
-  if (str.length < 5) return Infinity; 
-  const yy = parseInt(str.slice(-4, -2), 10);
-  const mm = parseInt(str.slice(0, -4), 10);
-  return yy * 12 + mm;
-};
 
 export default function ReelAllocationWizard({ jobCard, onBack, onConfirm, isAdmin, onSkip }: ReelAllocationWizardProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -68,164 +61,27 @@ export default function ReelAllocationWizard({ jobCard, onBack, onConfirm, isAdm
     return reserved;
   }, [jobCard]);
 
-  const layerRequirements = useMemo(() => {
-    if (!jobCard?.productSnapshot) return [];
-    
-    const snapshot = jobCard.productSnapshot;
-    const orderQty = jobCard.orderQty || 0;
-    const ups = snapshot.ups > 0 ? snapshot.ups : 1;
-    const noOfPaper = Math.ceil(orderQty / ups);
-
-    return (snapshot.layers || []).map((layer: any, idx: number) => {
-      let gsm = Number(layer.gsm) || 0;
-      let reqWeight = 0;
-      const isHdpe = isHdpeLayer(layer);
-
-      if (isHdpe) {
-        reqWeight = calculateHdpeConsumption(snapshot.cutSize, ups, orderQty).totalMtr;
-        return {
-          ...layer,
-          originalIndex: idx,
-          unit: 'Mtr',
-          requiredWeight: reqWeight,
-          calculatedWeight: reqWeight,
-          reqSize: snapshot.reelSize
-        };
-      }
-
-      if (gsm > 0 && snapshot.reelSize > 0 && snapshot.cutSize > 0) {
-        reqWeight = calculateLayerWeight(
-          snapshot.reelSize,
-          snapshot.cutSize,
-          gsm,
-          noOfPaper,
-          layer,
-          idx
-        );
-      }
-      return {
-        ...layer,
-        originalIndex: idx,
-        unit: 'Kg',
-        requiredWeight: reqWeight,
-        calculatedWeight: reqWeight,
-        reqSize: snapshot.reelSize
-      };
-    }).filter((l: any) => l.requiredWeight > 0);
-  }, [jobCard]);
+  const layerRequirements = useMemo(() => buildLayerRequirements(jobCard), [jobCard]);
 
   useEffect(() => {
     if (loadingReels || rawReels.length === 0 || allocations.length > 0) return;
-
-    let virtualReels = rawReels.map(r => {
-      // Calculate true available weight: Current Balance - Reserved (by other JCs) + Reserved (by THIS JC)
-      const availableAllocationWeight = Math.max(0, (r.currentBalance || 0) - (r.activeReservedWeight || 0) + (selfReservedWeights[r.id] || 0));
-      return { ...r, availableAllocationWeight, virtualBalance: availableAllocationWeight };
-    }).filter(r => r.availableAllocationWeight > 0);
-
-    let initialAllocations: any[] = [];
-    // Phase 2: Max auto-allocation offset is +1.0 inch
-    const offsets = [0, 0.5, 1.0];
-
-    layerRequirements.forEach((layer: any) => {
-      let remainingWeight = layer.requiredWeight;
-      let layerReels: any[] = [];
-      
-      const reqSize = Number(layer.reqSize);
-      const reqBF = Number(layer.bf);
-      const reqGSM = Number(layer.gsm);
-      const reqType = (layer.paperType || '').toLowerCase();
-
-      // Machine Concurrency Rule: Paired corrugator stands cannot share a physical reel
-      const totalLayers = jobCard?.productSnapshot?.layers?.length || layerRequirements.length || 0;
-      const partnerIndices = getConcurrentPartnerIndices(layer.originalIndex, totalLayers);
-      const restrictedReelIds = new Set<string>();
-      partnerIndices.forEach(pIdx => {
-        const partnerAlloc = initialAllocations.find(a => a.layerIndex === pIdx);
-        if (partnerAlloc) {
-          partnerAlloc.reels.forEach((r: any) => restrictedReelIds.add(r.reelId));
-        }
-      });
-
-      // Define match passes: First Exact, then Replacements
-      let matchPasses = [{ bf: reqBF, gsm: reqGSM }];
-      if (reqBF === 16 && reqGSM === 100) matchPasses.push({ bf: 18, gsm: 120 });
-      else if (reqBF === 18 && reqGSM === 120) matchPasses.push({ bf: 16, gsm: 100 });
-      else if (reqBF === 25 && reqGSM === 230) matchPasses.push({ bf: 28, gsm: 220 });
-      else if (reqBF === 28 && reqGSM === 220) matchPasses.push({ bf: 25, gsm: 230 });
-      else if (reqBF === 20) { matchPasses.push({ bf: 18, gsm: reqGSM }); matchPasses.push({ bf: 22, gsm: reqGSM }); }
-      else if (reqBF === 22) { matchPasses.push({ bf: 20, gsm: reqGSM }); matchPasses.push({ bf: 25, gsm: reqGSM }); }
-
-      for (const pass of matchPasses) {
-        if (remainingWeight <= 0.1) break;
-
-        for (const offset of offsets) {
-          if (remainingWeight <= 0.1) break; 
-          const targetSize = reqSize + offset;
-
-          let candidates = virtualReels.filter(r => {
-            if (r.virtualBalance <= 0) return false;
-            if ((r.paperType || '').toLowerCase() !== reqType) return false;
-            if (Number(r.bf) !== pass.bf) return false;
-            // GSM Interchangeability (220 & 230 are identical)
-            const rGSM = Number(r.gsm);
-            if (rGSM !== pass.gsm) {
-               if (!((pass.gsm === 220 && rGSM === 230) || (pass.gsm === 230 && rGSM === 220))) {
-                 return false;
-               }
-            }
-            if (Number(r.reelSize) !== targetSize) return false;
-            if (restrictedReelIds.has(r.id)) return false; // Block concurrent machine feeding overlap
-            return true;
-          });
-
-        candidates.sort((a, b) => {
-          const ageA = parseReelDate(a.reelNumber);
-          const ageB = parseReelDate(b.reelNumber);
-          if (ageA !== ageB) return ageA - ageB;
-          return a.virtualBalance - b.virtualBalance; 
-        });
-
-        for (const candidate of candidates) {
-          if (remainingWeight <= 0.1) break;
-          const allocWeight = Math.min(remainingWeight, candidate.virtualBalance);
-          
-          layerReels.push({
-            reelId: candidate.id,
-            reelNumber: candidate.reelNumber,
-            allocatedWeight: allocWeight,
-            matchScore: 100, 
-            isAuto: true,
-            reelSize: candidate.reelSize,
-            sizeExcess: offset,
-            bf: candidate.bf,
-            gsm: candidate.gsm,
-            actualReelWeight: candidate.currentBalance
-          });
-          
-          remainingWeight -= allocWeight;
-          // Deduct allocated weight so the remaining balance can be used in other layers of the same job card
-          candidate.virtualBalance -= allocWeight; 
-        }
-      }
-      }
-
-      initialAllocations.push({
-        layerIndex: layer.originalIndex,
-        reels: layerReels,
-        isComplete: remainingWeight <= 0.1
-      });
-    });
-
+    const { allocations: initialAllocations } = computeAutoLayerAllocations(
+      jobCard,
+      rawReels,
+      selfReservedWeights
+    );
     setAllocations(initialAllocations);
-  }, [loadingReels, rawReels, layerRequirements, selfReservedWeights]);
+  }, [loadingReels, rawReels, jobCard, selfReservedWeights, allocations.length]);
 
-  const isFullyAllocated = allocations.length > 0 && layerRequirements.every((req: any) => {
-    const alloc = allocations.find(a => a.layerIndex === req.originalIndex);
-    if (!alloc) return false;
-    const totalAlloc = alloc.reels.reduce((sum: number, r: any) => sum + r.allocatedWeight, 0);
-    return totalAlloc >= (req.requiredWeight - 0.1);
-  });
+  const isFullyAllocated =
+    allocations.length > 0 &&
+    layerRequirements.every((req: any) => {
+      if (req.isMillOrder) return true;
+      const alloc = allocations.find((a) => a.layerIndex === req.originalIndex);
+      if (!alloc) return false;
+      const totalAlloc = alloc.reels.reduce((sum: number, r: any) => sum + r.allocatedWeight, 0);
+      return totalAlloc >= req.requiredWeight - 0.1;
+    });
 
   // Approval rule: chahe auto ho ya manual — agar sizeExcess > 1.0 inch hai tabhi approval chahiye.
   // 1 inch tak (0, 0.5, 1.0) — no approval needed.
@@ -658,7 +514,21 @@ export default function ReelAllocationWizard({ jobCard, onBack, onConfirm, isAdm
                   </div>
 
                   <div className="flex justify-between items-center mt-4">
-                    {!isComplete ? (
+                    {layer.isMillOrder && (!alloc || alloc.reels.length === 0) ? (
+                      <div className="bg-blue-50 px-4 py-2 rounded-md border border-blue-200 flex-1 mr-4 flex items-center justify-between">
+                        <div className="flex items-center text-blue-800 font-bold">
+                          <CheckCircle2 className="w-4 h-4 mr-2 text-blue-600" />
+                          MILL ORDER (Paper Ordered — Arrival Awaited)
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openManualMatch(layer.originalIndex)}
+                          className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-xs font-medium transition-colors flex items-center"
+                        >
+                          <Search className="w-3.5 h-3.5 mr-1.5" /> Assign If Arrived
+                        </button>
+                      </div>
+                    ) : !isComplete ? (
                       <div className="bg-red-50 px-4 py-2 rounded-md border border-red-200 flex-1 mr-4 flex items-center justify-between">
                         <div className="flex items-center text-red-800 font-bold">
                           <AlertTriangle className="w-4 h-4 mr-2" />
