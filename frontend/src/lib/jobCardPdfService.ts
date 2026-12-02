@@ -29,6 +29,18 @@ export async function downloadJobCardPDF({
 
   const originalZoom = element.style.getPropertyValue('--jc-print-zoom');
 
+  // Defensive style guard so html2canvas FontMetrics 1x1 GIF stays inline (not Tailwind Preflight block)
+  const baselineFixStyle = document.createElement('style');
+  baselineFixStyle.setAttribute('data-html2canvas-baseline-fix', 'true');
+  baselineFixStyle.textContent = `
+    img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
+      display: inline !important;
+      width: 1px !important;
+      height: 1px !important;
+    }
+  `;
+  document.head.appendChild(baselineFixStyle);
+
   try {
     // Lock explicit A4-proportioned width and clear CSS zoom so html2canvas captures 1:1 clean A4 bitmap
     element.style.width = '794px';
@@ -36,8 +48,11 @@ export async function downloadJobCardPDF({
     element.style.minHeight = '1065px';
     element.style.setProperty('--jc-print-zoom', '1');
 
-    // Wait slightly to ensure any lazy images/fonts are flushed
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Wait for fonts and layout flush before html2canvas measures font metrics
+    if (document.fonts && document.fonts.ready) {
+      await document.fonts.ready;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
 
     const canvas = await html2canvas(element, {
       scale: 2,
@@ -94,6 +109,7 @@ export async function downloadJobCardPDF({
     window.print();
     return false;
   } finally {
+    baselineFixStyle.remove();
     element.style.width = originalWidth;
     element.style.maxWidth = originalMaxWidth;
     element.style.minHeight = originalMinHeight;

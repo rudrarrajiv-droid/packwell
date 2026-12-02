@@ -58,6 +58,14 @@
   }
 }
 
+/* Fix html2canvas v1.4.1 text baseline shift caused by Tailwind Preflight's `img { display: block }`.
+   html2canvas measures font baselines using an inline 1x1 transparent GIF next to a <span> in document.body. */
+img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
+  display: inline !important;
+  width: 1px !important;
+  height: 1px !important;
+}
+
 @media print {
   @page {
     size: A4 portrait;

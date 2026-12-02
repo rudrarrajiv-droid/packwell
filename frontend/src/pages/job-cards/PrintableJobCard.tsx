@@ -175,9 +175,10 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
 
       {/* CUSTOMER + PRODUCT + DIMENSIONS BANNER (BIG & CLEAR FOR LABOUR) */}
       <div className={`mb-2 bg-gray-100 border-2 border-black px-2.5 py-2 text-center relative ${isDense ? 'text-xs' : 'text-[13px]'}`}>
-        <div className="flex items-center justify-between mb-1 pb-1 border-b border-black/30">
-          <div className="text-[13px] font-black text-black uppercase text-left">
-            JOB CARD NO. : <span className="text-[14px] px-1.5 py-0.5 bg-white border border-black rounded">{jobCard.jobCardNo}</span>
+        <div className="flex items-center justify-between mb-1.5 pb-1.5 border-b border-black/30">
+          <div className="text-[13px] font-black text-black uppercase text-left flex items-center gap-1.5">
+            <span>JOB CARD NO. :</span>
+            <span className="inline-block text-[14px] px-2 py-0.5 leading-normal bg-white border border-black rounded">{jobCard.jobCardNo}</span>
           </div>
           <div className="text-[12px] font-black text-gray-900 uppercase text-right">
             DATE : {new Date(jobCard.targetDate || jobCard.createdAt).toLocaleDateString('en-GB')}
@@ -300,8 +301,8 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
 
       {/* ALTERNATE DECKLE AUDIT BANNER */}
       {hasAltDeckle && (
-        <div className={`mb-1 p-1 border border-black bg-yellow-50 font-bold ${isDense ? 'text-[8.5px]' : 'text-[9.5px]'}`}>
-          <div className="flex justify-between items-center border-b border-black/30 pb-0.5 mb-0.5">
+        <div className={`mb-1.5 px-2 py-1.5 border border-black bg-yellow-50 font-bold leading-snug ${isDense ? 'text-[8.5px]' : 'text-[9.5px]'}`}>
+          <div className="flex justify-between items-center border-b border-black/30 pb-1 mb-1">
             <span className="uppercase text-amber-950 font-black flex items-center gap-1">
               ⚠️ ALTERNATE DECKLE PLANNED & APPROVED (TRIM WASTAGE RECORDED)
             </span>
@@ -309,7 +310,7 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
               Authorized By: <b>{jobCard.rmResolution.resolvedBy || 'Plant In-Charge'}</b>
             </span>
           </div>
-          <div className="text-[9px] text-gray-800 flex flex-wrap gap-x-3 gap-y-0.5">
+          <div className="text-[9px] text-gray-800 flex flex-wrap gap-x-3 gap-y-1 leading-snug">
             {jobCard.rmResolution.layers?.filter((l: any) => l.resolutionType !== 'MILL_ORDER').map((l: any, i: number) => (
               <span key={i} className="inline-block">
                 • <b>{l.layerName}:</b> Std {l.originalReelSize}" ➔ <b className="text-red-700">{l.selectedReelSize}"</b>
@@ -319,7 +320,7 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
             ))}
           </div>
           {jobCard.rmResolution.generalNote && (
-            <div className="text-[8px] text-gray-600 italic mt-0.5">
+            <div className="text-[8px] text-gray-600 italic mt-1">
               Note: {jobCard.rmResolution.generalNote}
             </div>
           )}
@@ -328,8 +329,8 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
 
       {/* MILL PURCHASE ORDER AUDIT BANNER */}
       {hasMillOrder && (
-        <div className={`mb-1 p-1 border border-black bg-blue-50 font-bold ${isDense ? 'text-[8.5px]' : 'text-[9.5px]'}`}>
-          <div className="flex justify-between items-center border-b border-black/30 pb-0.5 mb-0.5">
+        <div className={`mb-1.5 px-2 py-1.5 border border-black bg-blue-50 font-bold leading-snug ${isDense ? 'text-[8.5px]' : 'text-[9.5px]'}`}>
+          <div className="flex justify-between items-center border-b border-black/30 pb-1 mb-1">
             <span className="uppercase text-blue-950 font-black">
               📦 RAW MATERIAL PURCHASE ORDER PLACED WITH MILL
             </span>
@@ -337,7 +338,7 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
               Mill: <b>{jobCard.rmResolution.vendorName || jobCard.rmResolution.orders?.[0]?.vendorName || 'Paper Mill'}</b> • ETA: <b>{jobCard.rmResolution.expectedDeliveryDate || '-'}</b>
             </span>
           </div>
-          <div className="text-[9px] text-gray-800 flex flex-wrap gap-x-3 gap-y-0.5">
+          <div className="text-[9px] text-gray-800 flex flex-wrap gap-x-3 gap-y-1 leading-snug">
             {(jobCard.rmResolution.orders || jobCard.rmResolution.layers?.filter((l: any) => l.resolutionType === 'MILL_ORDER') || []).map((o: any, i: number) => (
               <span key={i} className="inline-block">
                 • <b>{o.layerName}:</b> Ordered {o.orderReelSize || o.selectedReelSize || o.requiredReelSize}" / {o.orderGsm || o.gsm} GSM / {o.orderBf || o.bf} BF ({o.orderWeight || o.requiredWeight || o.requiredKg} Kg)
@@ -345,7 +346,7 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
             ))}
           </div>
           {(jobCard.rmResolution.remarks || jobCard.rmResolution.generalNote) && (
-            <div className="text-[8px] text-gray-600 italic mt-0.5">
+            <div className="text-[8px] text-gray-600 italic mt-1">
               Remarks: {jobCard.rmResolution.remarks || jobCard.rmResolution.generalNote}
             </div>
           )}
@@ -353,22 +354,22 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
       )}
 
       {/* PAPER SPECIFICATIONS WITH ALLOCATED REELS */}
-      <div className="mb-1.5">
-        <h3 className="font-bold text-[10.5px] uppercase mb-0.5 bg-gray-100 p-0.5 border-y border-black text-center">
+      <div className="mb-2">
+        <h3 className="font-bold text-[10.5px] uppercase mb-1 bg-gray-100 px-1.5 py-1 leading-snug border-y border-black text-center">
           Paper Specification With Allocated Reels
         </h3>
-        <table className={`w-full text-center align-middle border-collapse border border-black table-auto ${isDense ? 'text-[9px]' : 'text-[9.5px]'}`}>
+        <table className={`w-full text-center align-middle border-collapse border border-black table-auto leading-snug ${isDense ? 'text-[9px]' : 'text-[9.5px]'}`}>
           <thead>
             <tr className="bg-gray-50">
-              <th className="border border-black p-0.5 text-center align-middle">Layer</th>
-              <th className="border border-black p-0.5 text-center align-middle">Paper</th>
-              <th className="border border-black p-0.5 text-center align-middle">Size</th>
-              <th className="border border-black p-0.5 text-center align-middle">BF</th>
-              <th className="border border-black p-0.5 text-center align-middle">GSM</th>
-              <th className="border border-black p-0.5 text-center align-middle">Required</th>
-              <th className="border border-black p-0.5 text-center align-middle">Allocated</th>
-              <th className="border border-black p-0.5 text-center align-middle">Reel No.</th>
-              <th className="border border-black p-0.5 text-center align-middle">Remarks</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Layer</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Paper</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Size</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">BF</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">GSM</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Required</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Allocated</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Reel No.</th>
+              <th className="border border-black px-1 py-1.5 text-center align-middle">Remarks</th>
             </tr>
           </thead>
           <tbody>
@@ -393,7 +394,7 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                   return <span>{origVal}</span>;
                 }
                 return (
-                  <div className="flex flex-col gap-0.5 items-center">
+                  <div className="flex flex-col gap-0.5 items-center leading-tight">
                     <span className="line-through text-gray-400 text-[8px]">{origVal}</span>
                     {vals.map((v: any, vi: number) => (
                       <span key={vi} className="font-bold text-red-700 text-[9px]">{v}</span>
@@ -403,46 +404,46 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
               };
 
               return (
-                <tr key={idx} className={isDense ? '' : 'h-6'}>
-                  <td className="border border-black p-0.5 font-bold text-center align-middle">
-                    <div className="flex flex-col items-center justify-center">
-                      <span>{layer.layerName}</span>
+                <tr key={idx}>
+                  <td className="border border-black px-1.5 py-1 font-bold text-center align-middle">
+                    <div className="flex flex-col items-center justify-center gap-1">
+                      <span className="leading-snug">{layer.layerName}</span>
                       {isAllocated ? (
-                        <span className="bg-green-100 text-green-800 border border-green-200 px-1 rounded text-[7.5px] font-bold uppercase">Allocated</span>
+                        <span className="inline-block bg-green-100 text-green-800 border border-green-200 px-1.5 py-0.5 rounded text-[7.5px] leading-none font-bold uppercase">Allocated</span>
                       ) : (
-                        <span className="bg-red-100 text-red-800 border border-red-200 px-1 rounded text-[7.5px] font-bold uppercase">Not Allocated</span>
+                        <span className="inline-block bg-red-100 text-red-800 border border-red-200 px-1.5 py-0.5 rounded text-[7.5px] leading-none font-bold uppercase">Not Allocated</span>
                       )}
                     </div>
                   </td>
-                  <td className="border border-black p-0.5 text-center align-middle">{layer.paperType}</td>
+                  <td className="border border-black px-1 py-1 text-center align-middle">{layer.paperType}</td>
                   {/* Size column */}
-                  <td className="border border-black p-0.5 text-center align-middle">
+                  <td className="border border-black px-1 py-1 text-center align-middle">
                     {altResolutionLayer && altResolutionLayer.selectedReelSize !== altResolutionLayer.originalReelSize ? (
-                      <div className="flex flex-col items-center">
+                      <div className="flex flex-col items-center gap-0.5 leading-tight">
                         <span className="line-through text-gray-400 text-[8px]">{origSize}"</span>
                         <span className="font-bold text-red-700 text-[9.5px]">{altResolutionLayer.selectedReelSize}"</span>
-                        <span className="text-[7.5px] text-amber-800 font-bold leading-none">+{altResolutionLayer.trimLossInch}" (+{altResolutionLayer.trimLossPercent}%)</span>
+                        <span className="text-[7.5px] text-amber-800 font-bold leading-tight">+{altResolutionLayer.trimLossInch}" (+{altResolutionLayer.trimLossPercent}%)</span>
                       </div>
                     ) : (
                       getReelSpecCell('reelSize', origSize)
                     )}
                   </td>
                   {/* BF column */}
-                  <td className="border border-black p-0.5 text-center align-middle">
+                  <td className="border border-black px-1 py-1 text-center align-middle">
                     {getReelSpecCell('bf', origBF)}
                   </td>
                   {/* GSM column */}
-                  <td className="border border-black p-0.5 font-semibold text-center align-middle">
+                  <td className="border border-black px-1 py-1 font-semibold text-center align-middle">
                     {getReelSpecCell('gsm', origGSM)}
                   </td>
-                  <td className="border border-black p-0.5 font-bold text-center align-middle">
+                  <td className="border border-black px-1 py-1 font-bold text-center align-middle">
                     {roundWeight(getLayerWeight(layer, idx))} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
                   </td>
-                  <td className="border border-black p-0.5 text-center align-middle whitespace-pre-line break-words">
+                  <td className="border border-black px-1 py-1 text-center align-middle whitespace-pre-line break-words">
                     {hasArray ? (
-                      <div className="flex flex-col">
+                      <div className="flex flex-col gap-0.5">
                         {layer.allocatedReels.map((r: any, i: number) => (
-                          <span key={i} className="whitespace-nowrap font-bold text-blue-900 border-b border-gray-200 last:border-0">
+                          <span key={i} className="whitespace-nowrap font-bold text-blue-900 py-0.5 border-b border-gray-200 last:border-0">
                             {roundWeight(r.allocatedWeight)} {isHdpeLayer(layer) ? 'Mtr' : 'Kg'}
                           </span>
                         ))}
@@ -455,13 +456,13 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                       ) : '-'
                     )}
                   </td>
-                  <td className="border border-black p-0.5 text-center align-middle whitespace-pre-line break-words">
+                  <td className="border border-black px-1 py-1 text-center align-middle whitespace-pre-line break-words">
                     {hasArray ? (
-                      <div className="flex flex-col items-center">
+                      <div className="flex flex-col items-center gap-0.5">
                         {layer.allocatedReels.map((r: any, i: number) => (
-                          <div key={i} className="flex flex-col items-center border-b border-gray-200 last:border-0 w-full">
-                            <span className="font-bold text-[9px]">{r.reelNumber}</span>
-                            <span className="text-[7.5px] text-gray-600 font-semibold leading-tight">
+                          <div key={i} className="flex flex-col items-center gap-0.5 py-0.5 border-b border-gray-200 last:border-0 w-full">
+                            <span className="font-bold text-[9px] leading-snug">{r.reelNumber}</span>
+                            <span className="text-[7.5px] text-gray-600 font-semibold leading-snug">
                               {r.reelSize ? `${r.reelSize}" ` : ''}{r.bf ? `BF${r.bf} ` : ''}{r.gsm ? `GSM${r.gsm}` : ''}
                             </span>
                           </div>
@@ -469,11 +470,11 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                       </div>
                     ) : layer.allocatedReelNumber ? (
                       <div className="flex flex-col items-center">
-                        <span className="font-bold text-[9px]">{layer.allocatedReelNumber}</span>
+                        <span className="font-bold text-[9px] leading-snug">{layer.allocatedReelNumber}</span>
                       </div>
                     ) : '-'}
                   </td>
-                  <td className="border border-black p-0.5 text-center align-middle font-bold text-[8.5px]">
+                  <td className="border border-black px-1 py-1 text-center align-middle font-bold text-[8.5px]">
                     {(() => {
                       if (!hasArray && !hasLegacy) return '';
                       const reqW = getLayerWeight(layer, idx);
@@ -503,9 +504,9 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
               );
             })}
             <tr className="bg-gray-100 font-bold text-[10px]">
-              <td colSpan={5} className="border border-black p-0.5 text-right align-middle">Total Paper Weight:</td>
-              <td className="border border-black p-0.5 text-center align-middle">{roundWeight(totalCalculatedPaperWeight || jobCard.totalWeight)} Kg</td>
-              <td className="border border-black p-0.5 text-center align-middle">
+              <td colSpan={5} className="border border-black px-1.5 py-1.5 text-right align-middle">Total Paper Weight:</td>
+              <td className="border border-black px-1 py-1.5 text-center align-middle">{roundWeight(totalCalculatedPaperWeight || jobCard.totalWeight)} Kg</td>
+              <td className="border border-black px-1 py-1.5 text-center align-middle">
                 {(() => {
                   const totalAllocatedWeight = (product?.layers || []).reduce((acc: number, layer: any) => {
                     if (layer.allocatedReels && Array.isArray(layer.allocatedReels)) {
@@ -518,24 +519,24 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                   return totalAllocatedWeight > 0 ? `${roundWeight(totalAllocatedWeight)} Kg` : '-';
                 })()}
               </td>
-              <td colSpan={2} className="border border-black p-0.5 bg-gray-100"></td>
+              <td colSpan={2} className="border border-black px-1 py-1.5 bg-gray-100"></td>
             </tr>
           </tbody>
         </table>
       </div>
 
       {/* LINE CLEARANCE - FIXED COMPACT HEADER, COMFORTABLE WRITING ROWS */}
-      <div className="mb-1.5 shrink-0">
-        <h3 className="font-bold text-[10.5px] uppercase mb-0.5 bg-gray-100 p-0.5 border-y border-black">
+      <div className="mb-2 shrink-0">
+        <h3 className="font-bold text-[10.5px] uppercase mb-1 bg-gray-100 px-1.5 py-1 leading-snug border-y border-black">
           Line Clearance
         </h3>
-        <table className="w-full text-left border-collapse border border-black text-[9px]">
+        <table className="w-full text-left border-collapse border border-black text-[9px] leading-snug">
           <thead>
             <tr className="bg-gray-50">
-              <th className="border border-black px-1.5 py-1 w-[25%]">Production Department</th>
-              <th className="border border-black px-1.5 py-1 w-[20%] text-center">Production Quantity</th>
-              <th className="border border-black px-1.5 py-1 w-[30%] text-center">Operator Name</th>
-              <th className="border border-black px-1.5 py-1 w-[25%] text-center">Sign</th>
+              <th className="border border-black px-1.5 py-1.5 w-[25%] align-middle">Production Department</th>
+              <th className="border border-black px-1.5 py-1.5 w-[20%] text-center align-middle">Production Quantity</th>
+              <th className="border border-black px-1.5 py-1.5 w-[30%] text-center align-middle">Operator Name</th>
+              <th className="border border-black px-1.5 py-1.5 w-[25%] text-center align-middle">Sign</th>
             </tr>
           </thead>
           <tbody>
@@ -544,16 +545,16 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
                 key={i}
                 className={
                   isDense
-                    ? 'h-5'
+                    ? 'h-6'
                     : layerCount <= 3 && !hasAltDeckle && !hasMillOrder
                     ? 'h-8'
-                    : 'h-6'
+                    : 'h-7'
                 }
               >
-                <td className="border border-black px-1.5 py-0.5 font-bold whitespace-nowrap align-middle">{dept}</td>
-                <td className="border border-black p-0.5"></td>
-                <td className="border border-black p-0.5"></td>
-                <td className="border border-black p-0.5"></td>
+                <td className="border border-black px-1.5 py-1 font-bold whitespace-nowrap align-middle">{dept}</td>
+                <td className="border border-black px-1 py-1 align-middle"></td>
+                <td className="border border-black px-1 py-1 align-middle"></td>
+                <td className="border border-black px-1 py-1 align-middle"></td>
               </tr>
             ))}
           </tbody>
@@ -561,10 +562,10 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
       </div>
 
       {/* INSTRUCTIONS / REMARKS */}
-      <div className={`mb-1.5 p-1.5 border border-black shrink-0 ${isDense ? 'min-h-[22px]' : 'flex-1 min-h-[28px] max-h-[80px]'}`}>
-        <h3 className="font-bold text-[9.5px] mb-0.5">Remarks / Special Instructions:</h3>
+      <div className={`mb-1.5 px-2 py-1.5 border border-black shrink-0 ${isDense ? 'min-h-[28px]' : 'flex-1 min-h-[36px] max-h-[80px]'}`}>
+        <h3 className="font-bold text-[9.5px] leading-snug mb-1">Remarks / Special Instructions:</h3>
         {hasRemarks && (
-          <div className="text-[8.5px] whitespace-pre-wrap space-y-0.5 leading-tight">
+          <div className="text-[8.5px] whitespace-pre-wrap space-y-0.5 leading-snug">
             {remarkList.map((text, idx) => (
               <p key={idx}>{text}</p>
             ))}
