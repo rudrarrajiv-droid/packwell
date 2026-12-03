@@ -16,6 +16,7 @@ import { useConversionCost } from '../hooks/useConversionCost';
 import type { JobCostingData } from './job-costing/jobCostingTypes';
 import { buildJobCostingData } from './job-costing/jobCostingService';
 import JobCostingDetailModal from './job-costing/JobCostingDetailModal';
+import PaperPLReportTab from './job-costing/PaperPLReportTab';
 import PrintableJobCard from './job-cards/PrintableJobCard';
 import { downloadJobCardPDF } from '../lib/jobCardPdfService';
 import { exportToExcel } from '../lib/exportUtils';
@@ -168,6 +169,7 @@ export default function JobCosting() {
   const [toDate, setToDate] = useState<string>(initialRange.end);
   const [isAllPeriod, setIsAllPeriod] = useState<boolean>(false);
 
+  const [activeTab, setActiveTab] = useState<'FULL_COSTING' | 'PAPER_PL'>('FULL_COSTING');
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'ALL' | 'PROFIT' | 'LOSS' | 'PENDING'>('ALL');
   const [sortOrder, setSortOrder] = useState<CostingSortOrder>('DEFAULT_SEQUENCE');
@@ -332,6 +334,11 @@ export default function JobCosting() {
       return true;
     });
   }, [costingRows, isAllPeriod, fromDate, toDate, search]);
+
+  const periodDprCount = useMemo(
+    () => periodRows.filter((r) => r.layers.some((l) => l.dprWeight !== null)).length,
+    [periodRows]
+  );
 
   const periodCounts = useMemo(() => {
     let profit = 0;
@@ -561,7 +568,63 @@ export default function JobCosting() {
         </div>
       </div>
 
-      {/* Executive Overview Cards */}
+      {/* Report Mode Switcher: Full Job Costing vs Paper P/L Report */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-2.5 rounded-2xl border border-border shadow-xs">
+        <div className="inline-flex items-center p-1 rounded-xl bg-secondary/70 border border-border gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('FULL_COSTING')}
+            className={cn(
+              'px-4 py-2 rounded-lg text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
+              activeTab === 'FULL_COSTING'
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>Full Job Costing (P/L)</span>
+            <span
+              className={cn(
+                'px-1.5 py-0.5 rounded-full text-[10px] font-black',
+                activeTab === 'FULL_COSTING' ? 'bg-white/20 text-white' : 'bg-background text-foreground'
+              )}
+            >
+              {periodCounts.total}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('PAPER_PL')}
+            className={cn(
+              'px-4 py-2 rounded-lg text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
+              activeTab === 'PAPER_PL'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-emerald-800 hover:bg-emerald-500/10'
+            )}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Paper P/L Report</span>
+            <span
+              className={cn(
+                'px-1.5 py-0.5 rounded-full text-[10px] font-black',
+                activeTab === 'PAPER_PL' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+              )}
+            >
+              {periodDprCount} DPR
+            </span>
+          </button>
+        </div>
+
+        <span className="text-[11px] font-semibold text-muted-foreground">
+          {activeTab === 'PAPER_PL'
+            ? 'Pure Paper Variance: Allocated Value vs Actual DPR Value (DPR-filled jobs only, Highest Loss → Highest Profit)'
+            : 'Complete Job Profitability: Paper + Conversion + 5% Margin vs Sale Value'}
+        </span>
+      </div>
+
+      {/* Executive Overview Cards (Full Costing Tab Only) */}
+      {activeTab === 'FULL_COSTING' && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-card p-5 rounded-2xl border border-border shadow-sm">
           <div className="flex items-center justify-between text-muted-foreground text-xs font-bold uppercase tracking-wider">
@@ -653,6 +716,7 @@ export default function JobCosting() {
           </div>
         </div>
       </div>
+      )}
 
       {/* Month / Date Range + Filter and Search Bar */}
       <div className="bg-card p-4 rounded-xl border border-border shadow-sm space-y-3">
@@ -749,6 +813,7 @@ export default function JobCosting() {
             />
           </div>
 
+          {activeTab === 'FULL_COSTING' && (
           <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -820,10 +885,23 @@ export default function JobCosting() {
               </select>
             </div>
           </div>
+          )}
         </div>
       </div>
 
-      {/* Main Costing Table */}
+      {/* Paper P/L Report Tab OR Main Full Costing Table */}
+      {activeTab === 'PAPER_PL' ? (
+        <PaperPLReportTab
+          periodRows={periodRows}
+          periodLabel={periodLabel}
+          loading={loadingJobCards}
+          onSelectJob={(row) => setSelectedCosting(row)}
+          onViewJobCard={(jobCardId) => {
+            const rawJc = jobCards.find((jc: any) => jc.id === jobCardId);
+            if (rawJc) setViewingJobCard(rawJc);
+          }}
+        />
+      ) : (
       <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left border-collapse">
@@ -1031,6 +1109,7 @@ export default function JobCosting() {
           </table>
         </div>
       </div>
+      )}
 
       {/* Detailed Costing & P/L Modal Window */}
       {selectedCosting && (

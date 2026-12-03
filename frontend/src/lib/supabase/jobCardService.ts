@@ -1,5 +1,6 @@
 import { supabase } from './config';
 import { logActivity } from './activityLogService';
+import { unlinkJobCardFromSchedules } from './poScheduleService';
 
 type JobCardRow = {
   firestore_document_id: string;
@@ -609,6 +610,13 @@ export const deleteJobCardSoft = async (id: string, user: string = 'System'): Pr
     await supabase.rpc('reconcile_active_reel_reservations');
   } catch (recErr) {
     console.warn('Reconcile RPC warning after deleting job card:', recErr);
+  }
+
+  // Unlink any PO delivery schedule batch pointing to this deleted Job Card
+  try {
+    await unlinkJobCardFromSchedules(id, user);
+  } catch (schedErr) {
+    console.warn('Schedule unlink warning after deleting job card:', schedErr);
   }
 
   // Also clear any legacy direct reserved_for_jc references on reels

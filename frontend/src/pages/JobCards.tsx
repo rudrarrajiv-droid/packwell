@@ -19,6 +19,7 @@ import IssueJobCardModal from './job-cards/IssueJobCardModal';
 import ReelAllocationWizard from './job-cards/ReelAllocationWizard';
 import ExportButtons from '../components/ExportButtons';
 import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../lib/corrugationUtils';
+import { linkJobCardToSchedule, formatShortScheduleDate, type PODeliverySchedule } from '../lib/supabase/poScheduleService';
 import { ProductModal, CustomerModal } from './MasterData';
 import { useAdminControls } from '../hooks/useAdminControls';
 import JobCardCorrectionModal from './job-cards/JobCardCorrectionModal';
@@ -642,16 +643,50 @@ export default function JobCards() {
   );
 }
 
-export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onValidationFailed }: { 
+export function JobCardModal({
+  initialData,
+  initialPo,
+  initialQtyOverride,
+  initialTargetDate,
+  initialRemarks,
+  poBalanceForJc,
+  poAlreadyJcQty,
+  scheduleSlot,
+  onClose,
+  onSuccess,
+  onValidationFailed,
+}: {
   initialData?: any;
   initialPo?: any;
+  initialQtyOverride?: number;
+  initialTargetDate?: string;
+  initialRemarks?: string;
+  poBalanceForJc?: number;
+  poAlreadyJcQty?: number;
+  scheduleSlot?: PODeliverySchedule | null;
   onClose: () => void;
   onSuccess: (createdJobCard?: any) => void;
   onValidationFailed?: () => void;
 }) {
   const { user, hasRole } = useAuth();
   const isEditMode = !!initialData;
-  const initialQty = initialData?.orderQty || (initialPo ? ((initialPo.orderQty - (initialPo.outQty || 0)) > 0 ? (initialPo.orderQty - (initialPo.outQty || 0)) : initialPo.orderQty) : undefined);
+  const fallbackPoBal = initialPo
+    ? (initialPo.orderQty - (initialPo.outQty || 0)) > 0
+      ? initialPo.orderQty - (initialPo.outQty || 0)
+      : initialPo.orderQty
+    : undefined;
+  const initialQty =
+    initialData?.orderQty ||
+    (initialQtyOverride && initialQtyOverride > 0 ? initialQtyOverride : undefined) ||
+    (poBalanceForJc !== undefined && poBalanceForJc > 0 ? poBalanceForJc : fallbackPoBal);
+
+  const defaultRemark = initialRemarks
+    ? initialRemarks
+    : scheduleSlot && initialPo
+    ? `Against PO: ${initialPo.poNo} — Batch #${scheduleSlot.scheduleSeq} (Dispatch: ${formatShortScheduleDate(scheduleSlot.dispatchDate)})`
+    : initialPo
+    ? `Created against PO: ${initialPo.poNo}`
+    : '';
 
   const { register, handleSubmit, watch, setValue, formState: { isSubmitting } } = useForm({
     defaultValues: isEditMode ? {
@@ -667,7 +702,7 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
       productId: initialPo?.productId || '',
       orderQty: initialQty || '',
       priority: 'Normal',
-      remarks: initialPo ? `Created against PO: ${initialPo.poNo}` : ''
+      remarks: defaultRemark
     }
   });
   
@@ -755,9 +790,9 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
   useEffect(() => {
     if (isEditMode) return;
 
-    // Set default date to today
+    // Set default date (targetDate from schedule or today)
     const today = new Date().toISOString().split('T')[0];
-    setValue('targetDate', today);
+    setValue('targetDate', initialTargetDate || today);
     if (initialPo) {
       if (initialPo.customerId) setValue('customerId', initialPo.customerId);
       if (initialPo.productId) setValue('productId', initialPo.productId);
@@ -950,13 +985,35 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
       user?.name
     );
 
+    if (!isEditMode && scheduleSlot?.id && jobId) {
+      await linkJobCardToSchedule(scheduleSlot.id, jobId, finalPayload.jobCardNo, user?.name || 'System');
+    }
+
     onSuccess({ id: jobId, ...finalPayload });
   };
+
+  const effectivePoBalanceForJc = !isEditMode && poBalanceForJc !== undefined ? poBalanceForJc : undefined;
+  const maxAllowedWithBuffer =
+    effectivePoBalanceForJc !== undefined && effectivePoBalanceForJc > 0
+      ? Math.ceil(effectivePoBalanceForJc * 1.05)
+      : undefined;
+  const isOverBufferLimit =
+    maxAllowedWithBuffer !== undefined && orderQtyVal > maxAllowedWithBuffer;
+  const isInsideBufferWarning =
+    effectivePoBalanceForJc !== undefined &&
+    orderQtyVal > effectivePoBalanceForJc &&
+    !isOverBufferLimit;
 
   const onSubmit = async (data: any) => {
     if (!activeProductData) return;
 
     const orderQty = Number(data.orderQty);
+    if (maxAllowedWithBuffer !== undefined && orderQty > maxAllowedWithBuffer) {
+      alert(
+        `Job Card Qty (${orderQty.toLocaleString('en-IN')}) PO Balance + 5% buffer limit (${maxAllowedWithBuffer.toLocaleString('en-IN')}) se zyada hai. Kripya ${maxAllowedWithBuffer.toLocaleString('en-IN')} ya usse kam qty dalein.`
+      );
+      return;
+    }
     const poResolution = activePoResolution;
 
     const jobCardPayload = {
@@ -965,6 +1022,9 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
 
       poId: selectedPo ? selectedPo.id : null,
       poNo: selectedPo ? selectedPo.poNo : null,
+      scheduleId: scheduleSlot?.id || null,
+      scheduleSeq: scheduleSlot?.scheduleSeq || null,
+      scheduleDispatchDate: scheduleSlot?.dispatchDate || null,
 
       customerId: activeProductData.customerId,
       customerName: activeProductData.customerName,
@@ -1423,13 +1483,49 @@ export function JobCardModal({ initialData, initialPo, onClose, onSuccess, onVal
                 </div>
               </div>
               <div className="space-y-2">
-                <label className="text-sm font-semibold text-foreground">Quantity <span className="text-destructive">*</span></label>
+                <label className="text-sm font-semibold text-foreground flex items-center justify-between gap-2">
+                  <span>Quantity <span className="text-destructive">*</span></span>
+                  {effectivePoBalanceForJc !== undefined && (
+                    <span className="text-[11px] font-bold text-indigo-700">
+                      Bal. for JC: {effectivePoBalanceForJc.toLocaleString('en-IN')} (Max +5%: {maxAllowedWithBuffer?.toLocaleString('en-IN')})
+                    </span>
+                  )}
+                </label>
                 <input 
                   type="number"
                   {...register('orderQty', { required: true, min: 1 })} 
                   placeholder="e.g. 5000"
-                  className={inputCls + " text-lg font-bold h-11"} 
+                  className={cn(
+                    inputCls,
+                    "text-lg font-bold h-11",
+                    isOverBufferLimit && "border-red-500 ring-2 ring-red-500/30",
+                    isInsideBufferWarning && "border-amber-500 ring-2 ring-amber-500/30"
+                  )}
                 />
+                {effectivePoBalanceForJc !== undefined && initialPo && (
+                  <div className="p-2.5 rounded-lg bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-[11px] space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-indigo-950 dark:text-indigo-200">
+                      <span>PO Qty: <b>{Number(initialPo.orderQty || 0).toLocaleString('en-IN')}</b></span>
+                      <span>Already JC&apos;d: <b>{Number(poAlreadyJcQty || 0).toLocaleString('en-IN')}</b></span>
+                      <span className="text-amber-700 dark:text-amber-300">Bal. for JC: <b>{effectivePoBalanceForJc.toLocaleString('en-IN')}</b></span>
+                    </div>
+                    {scheduleSlot && (
+                      <div className="text-[11px] font-bold text-teal-800 dark:text-teal-300">
+                        📅 Linked Batch #{scheduleSlot.scheduleSeq}: {scheduleSlot.scheduledQty.toLocaleString('en-IN')} pcs (Dispatch: {formatShortScheduleDate(scheduleSlot.dispatchDate)})
+                      </div>
+                    )}
+                    {isInsideBufferWarning && (
+                      <div className="text-amber-800 font-bold">
+                        ⚠️ Within +5% rejection buffer (+{(orderQtyVal - effectivePoBalanceForJc).toLocaleString('en-IN')} pcs extra). Allowed.
+                      </div>
+                    )}
+                    {isOverBufferLimit && (
+                      <div className="text-red-700 font-bold">
+                        🚫 Exceeds PO Balance + 5% buffer limit (Max allowed: {maxAllowedWithBuffer?.toLocaleString('en-IN')} pcs).
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

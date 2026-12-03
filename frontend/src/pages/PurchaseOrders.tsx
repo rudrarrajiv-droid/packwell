@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import {
   Plus, Search, Download, Trash2, CheckCircle2, Clock, AlertTriangle,
   Layers, Truck, Sparkles, Filter, X, ChevronRight, FileText, Check, AlertCircle, Eye,
-  Lock, Printer
+  Lock, Printer, Calendar, Flame, LayoutGrid, List, IndianRupee
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../contexts/AuthContext';
@@ -21,11 +21,20 @@ import { executeJobCardTransaction, updateJobCard, getAllJobCards } from '../lib
 import { exportToExcel } from '../lib/exportUtils';
 import { cn } from '../lib/utils';
 import { computePORMStatus } from '../lib/rmStatusHelper';
+import {
+  getPODeliverySchedules,
+  getScheduleAlertInfo,
+  subtractDaysIso,
+  type PODeliverySchedule,
+} from '../lib/supabase/poScheduleService';
 
-// Modals
+// Modals & Views
 import AddPOModal from './po-management/AddPOModal';
 import QuickDispatchModal from './po-management/QuickDispatchModal';
 import RMStatusModal from './po-management/RMStatusModal';
+import ManageScheduleModal from './po-management/ManageScheduleModal';
+import BulkPOGroupedView, { formatIndianCurrencyCompact, type EnrichedPOItem } from './po-management/BulkPOGroupedView';
+import ProductionRadarTab from './po-management/ProductionRadarTab';
 import { JobCardModal } from './JobCards';
 import ReelAllocationWizard from './job-cards/ReelAllocationWizard';
 import PrintableJobCard from './job-cards/PrintableJobCard';
@@ -133,7 +142,8 @@ export default function PurchaseOrders() {
   const { user, hasRole } = useAuth();
   const queryClient = useQueryClient();
 
-  // Search & Filter state
+  // Search, View & Filter state
+  const [viewMode, setViewMode] = useState<'GROUPED' | 'RADAR' | 'TABLE'>('GROUPED');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'ALERTS' | 'COMPLETED' | 'DELETED'>('RUNNING');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
@@ -141,7 +151,11 @@ export default function PurchaseOrders() {
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedPoForDispatch, setSelectedPoForDispatch] = useState<PurchaseOrder | null>(null);
-  const [selectedPoForJobCard, setSelectedPoForJobCard] = useState<PurchaseOrder | null>(null);
+  const [selectedPoForSchedule, setSelectedPoForSchedule] = useState<EnrichedPOItem | null>(null);
+  const [jobCardLaunchContext, setJobCardLaunchContext] = useState<{
+    po: EnrichedPOItem;
+    schedule?: PODeliverySchedule | null;
+  } | null>(null);
   const [selectedPoForRM, setSelectedPoForRM] = useState<PurchaseOrder | null>(null);
   const [allocatingJobCard, setAllocatingJobCard] = useState<any>(null);
   const [printingJobCard, setPrintingJobCard] = useState<any>(null);
@@ -181,6 +195,11 @@ export default function PurchaseOrders() {
     queryFn: () => getAllJobCards(),
   });
 
+  const { data: allSchedules = [] } = useQuery({
+    queryKey: ['poDeliverySchedules'],
+    queryFn: () => getPODeliverySchedules(),
+  });
+
   const activeCustomers = useMemo(() => {
     return customers.filter((c: any) =>
       c.catalogVersion === '2026_NEW' ||
@@ -188,22 +207,29 @@ export default function PurchaseOrders() {
     );
   }, [customers]);
 
-  // Derived metrics & enriched list with RM Status computation
-  const enrichedOrders = useMemo(() => {
+  // Derived metrics & enriched list with Multi-JC + Schedule + Batch-Aware RM computation
+  const enrichedOrders: EnrichedPOItem[] = useMemo(() => {
+    const schedulesByPoId = new Map<string, PODeliverySchedule[]>();
+    for (const s of allSchedules) {
+      if (!s.poId) continue;
+      const list = schedulesByPoId.get(s.poId) || [];
+      list.push(s);
+      schedulesByPoId.set(s.poId, list);
+    }
+
     return purchaseOrders.map(po => {
       const balance = getPurchaseOrderBalance(po);
       const isCompleted = po.status === 'CLOSED' || (balance <= 0 && (po.outQty || 0) > 0);
       const alert = getDeliveryAlert(po.deliveryDate, isCompleted);
       const progressPercent = po.orderQty > 0 ? Math.min(100, Math.round(((po.outQty || 0) / po.orderQty) * 100)) : 0;
       const totalValue = (po.rate || 0) * (po.orderQty || 0);
+      const pendingValue = Math.round(balance * (po.rate || 0));
 
       // Match product
       const product = products.find((p: any) => p.id === po.productId);
 
-      // Match Job Card strictly to this specific PO line item:
-      // 1. When Job Card has poId -> match strictly by poId === po.id (multi-item POs share the same poNo!)
-      // 2. Only when Job Card lacks poId (legacy) -> fall back to poNo + same product (productId or productName)
-      const matchingJobCard = allJobCards.find((jc: any) => {
+      // Match ALL non-deleted Part Job Cards linked to this specific PO line item
+      const matchingJobCards = allJobCards.filter((jc: any) => {
         if (jc.status === 'DELETED' || jc.isArchived || jc.deletedAt) return false;
         if (jc.poId) {
           return jc.poId === po.id;
@@ -221,8 +247,37 @@ export default function PurchaseOrders() {
         return sameProductId || sameProductName;
       });
 
-      // Compute live RM paper availability + linked Job Card allocation + 3 alternate resolution options
+      const matchingJobCard = matchingJobCards[0];
+      const jcIssuedQty = matchingJobCards.reduce((sum: number, jc: any) => sum + (Number(jc.orderQty) || 0), 0);
+      const balanceForJc = isCompleted ? 0 : Math.max(0, (Number(po.orderQty) || 0) - jcIssuedQty);
+      const jcProgressPercent = po.orderQty > 0 ? Math.min(100, Math.round((jcIssuedQty / po.orderQty) * 100)) : 0;
+
+      // Delivery schedules linked to this PO item
+      const schedules = (po.id ? schedulesByPoId.get(po.id) : undefined) || [];
+      const pendingSchedules = schedules.filter((s) => {
+        const info = getScheduleAlertInfo(s);
+        return info.urgency !== 'DISPATCHED' && info.urgency !== 'JC_ISSUED';
+      });
+      const nextPendingSchedule = pendingSchedules[0] || null;
+      const makeNowCount = isCompleted
+        ? 0
+        : pendingSchedules.filter((s) => getScheduleAlertInfo(s).needsProductionNow).length;
+
+      // Full PO RM Status
       const rmStatus = computePORMStatus(po, product, reels, matchingJobCard);
+
+      // Batch-Aware RM Status: check next pending schedule batch (or remaining balanceForJc)
+      // so a 1,00,000 Bulk PO unlocks cleanly when the next 12,000 batch has paper in stock!
+      const batchRmQty =
+        nextPendingSchedule && nextPendingSchedule.scheduledQty > 0
+          ? nextPendingSchedule.scheduledQty
+          : balanceForJc > 0 && balanceForJc < (po.orderQty || 0)
+          ? balanceForJc
+          : undefined;
+      const batchRmStatus =
+        batchRmQty && batchRmQty > 0
+          ? computePORMStatus({ ...po, orderQty: batchRmQty }, product, reels)
+          : undefined;
 
       return {
         ...po,
@@ -231,14 +286,24 @@ export default function PurchaseOrders() {
         alert,
         progressPercent,
         totalValue,
+        pendingValue,
         rmStatus,
+        batchRmStatus,
+        batchRmQty,
         product,
-        jobCard: matchingJobCard
+        jobCard: matchingJobCard,
+        jobCards: matchingJobCards,
+        jcIssuedQty,
+        balanceForJc,
+        jcProgressPercent,
+        schedules,
+        nextPendingSchedule,
+        makeNowCount,
       };
     });
-  }, [purchaseOrders, products, reels, allJobCards]);
+  }, [purchaseOrders, products, reels, allJobCards, allSchedules]);
 
-  // KPIs
+  // Executive KPIs (Owner Value Rollup + Schedule Radar counts)
   const kpis = useMemo(() => {
     const total = enrichedOrders.length;
     let running = 0;
@@ -246,19 +311,42 @@ export default function PurchaseOrders() {
     let dueSoon = 0;
     let completed = 0;
     let paperShortage = 0;
+    let activeOrderBookValue = 0;
+    let pendingDispatchValue = 0;
+    let totalPendingQty = 0;
+    let totalBalanceForJc = 0;
+    let makeNowBatches = 0;
 
     for (const po of enrichedOrders) {
       if (po.isCompleted) {
         completed++;
       } else {
         running++;
+        activeOrderBookValue += Number(po.totalValue || 0);
+        pendingDispatchValue += Number(po.pendingValue || 0);
+        totalPendingQty += Number(po.balance || 0);
+        totalBalanceForJc += Number(po.balanceForJc || 0);
+        makeNowBatches += Number(po.makeNowCount || 0);
         if (po.alert.isOverdue) overdue++;
         else if (po.alert.isDueSoon) dueSoon++;
-        if (!po.rmStatus.isGreen) paperShortage++;
+        const effectiveRm = po.batchRmStatus || po.rmStatus;
+        if (!effectiveRm.isGreen) paperShortage++;
       }
     }
 
-    return { total, running, overdue, dueSoon, completed, paperShortage };
+    return {
+      total,
+      running,
+      overdue,
+      dueSoon,
+      completed,
+      paperShortage,
+      activeOrderBookValue,
+      pendingDispatchValue,
+      totalPendingQty,
+      totalBalanceForJc,
+      makeNowBatches,
+    };
   }, [enrichedOrders]);
 
   const enrichedDeletedOrders = useMemo(() => {
@@ -280,13 +368,21 @@ export default function PurchaseOrders() {
         },
         progressPercent,
         totalValue,
+        pendingValue: 0,
         rmStatus: {
           isGreen: false,
           label: po.deleteRemarks || 'Deleted',
           badgeClass: 'bg-muted text-muted-foreground border-border'
         },
         product: undefined,
-        jobCard: undefined
+        jobCard: undefined,
+        jobCards: [],
+        jcIssuedQty: 0,
+        balanceForJc: 0,
+        jcProgressPercent: 0,
+        schedules: [],
+        nextPendingSchedule: null,
+        makeNowCount: 0,
       };
     });
   }, [deletedPurchaseOrders]);
@@ -376,6 +472,7 @@ export default function PurchaseOrders() {
       await deletePurchaseOrder(poToDeleteModal.id, user?.name || 'System', remarks);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
+        queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] }),
         queryClient.invalidateQueries({ queryKey: ['deletedPurchaseOrders'] }),
         queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
         queryClient.invalidateQueries({ queryKey: ['jobCards'] }),
@@ -406,9 +503,13 @@ export default function PurchaseOrders() {
       'Box Size': po.size || '',
       'Rate (₹)': po.rate || 0,
       'Order Qty': po.orderQty || 0,
+      'JC Made Qty': po.jcIssuedQty || 0,
+      'Bal. for JC': po.balanceForJc ?? 0,
       'Dispatched Qty': po.outQty || 0,
-      'Balance Qty': po.balance || 0,
+      'Balance Dispatch Qty': po.balance || 0,
       'Total Value (₹)': Math.round(po.totalValue || 0),
+      'Pending Value (₹)': Math.round(po.pendingValue || 0),
+      'Schedule Slots': Array.isArray(po.schedules) ? po.schedules.length : 0,
       'Status': po.isCompleted ? 'COMPLETED' : 'RUNNING'
     }));
 
@@ -433,6 +534,22 @@ export default function PurchaseOrders() {
       setIsGeneratingPdf(false);
     }
   };
+
+  const filteredPendingSummary = useMemo(() => {
+    const isFiltered = customerFilter !== 'ALL' || searchTerm.trim().length > 0;
+    if (!isFiltered || statusFilter === 'DELETED') return null;
+    let pendingVal = 0;
+    let pendingQty = 0;
+    let count = 0;
+    for (const po of filteredOrders) {
+      if (!po.isCompleted && !po.isDeleted) {
+        pendingVal += Number(po.pendingValue || 0);
+        pendingQty += Number(po.balance || 0);
+        count++;
+      }
+    }
+    return { pendingVal, pendingQty, count };
+  }, [filteredOrders, customerFilter, searchTerm, statusFilter]);
 
   return (
     <div className="h-full flex flex-col p-4 sm:p-6 space-y-5 overflow-hidden">
@@ -469,83 +586,229 @@ export default function PurchaseOrders() {
         </div>
       </div>
 
-      {/* ── KPI Summary Cards ── */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
-        {/* Total POs */}
-        <div
-          onClick={() => setStatusFilter('ALL')}
-          className={cn(
-            "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
-            statusFilter === 'ALL' ? "bg-primary/10 border-primary shadow-sm" : "bg-card border-border hover:border-primary/40"
-          )}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Total POs</span>
-            <FileText className="w-4 h-4 text-muted-foreground" />
-          </div>
-          <div className="text-2xl font-black text-foreground mt-1.5">{kpis.total}</div>
-          <span className="text-[11px] text-muted-foreground">All active PO records</span>
-        </div>
+      {/* ── HIGHLIGHTED EXECUTIVE BANNER: TOTAL PENDING PO VALUE (WORK IN HAND) ── */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-50/95 via-white to-indigo-50/90 text-slate-900 border border-emerald-200/90 border-l-4 border-l-emerald-600 shadow-sm px-5 py-4 shrink-0">
+        {/* Soft airy glow accents */}
+        <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-indigo-200/35 blur-3xl" />
+        <div className="pointer-events-none absolute -left-12 -bottom-12 h-36 w-36 rounded-full bg-emerald-200/40 blur-3xl" />
 
-        {/* Running Orders */}
-        <div
-          onClick={() => setStatusFilter('RUNNING')}
-          className={cn(
-            "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
-            statusFilter === 'RUNNING' ? "bg-blue-500/10 border-blue-500 shadow-sm" : "bg-card border-border hover:border-blue-400"
-          )}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Running Orders</span>
-            <Clock className="w-4 h-4 text-blue-600" />
-          </div>
-          <div className="text-2xl font-black text-blue-700 dark:text-blue-400 mt-1.5">{kpis.running}</div>
-          <span className="text-[11px] text-muted-foreground">Pending production / dispatch</span>
-        </div>
+        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {/* Primary Highlight: Total Pending PO Value */}
+          <div
+            onClick={() => { setStatusFilter('RUNNING'); if (viewMode === 'RADAR') setViewMode('GROUPED'); }}
+            className="cursor-pointer group"
+          >
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-black uppercase tracking-wider">
+                <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                Total Pending PO Value • Work In Hand
+              </span>
+              {kpis.overdue > 0 && (
+                <span
+                  onClick={(e) => { e.stopPropagation(); setStatusFilter('ALERTS'); if (viewMode === 'RADAR') setViewMode('GROUPED'); }}
+                  className="px-2 py-0.5 rounded-full bg-red-100 border border-red-300 text-red-700 text-[10px] font-black hover:bg-red-200 transition-colors"
+                >
+                  🔴 {kpis.overdue} Overdue{kpis.dueSoon > 0 ? ` + ${kpis.dueSoon} Due Soon` : ''}
+                </span>
+              )}
+            </div>
 
-        {/* Delivery Alerts */}
-        <div
-          onClick={() => setStatusFilter('ALERTS')}
-          className={cn(
-            "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
-            statusFilter === 'ALERTS' ? "bg-red-500/15 border-red-500 shadow-sm" : "bg-card border-border hover:border-red-400",
-            (kpis.overdue > 0 || kpis.dueSoon > 0) && "ring-1 ring-red-500/30"
-          )}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-red-600 uppercase tracking-wider">Delivery Alerts</span>
-            <AlertTriangle className="w-4 h-4 text-red-600" />
-          </div>
-          <div className="flex items-baseline gap-2 mt-1.5">
-            <span className="text-2xl font-black text-red-600">{kpis.overdue} Overdue</span>
-            {kpis.dueSoon > 0 && (
-              <span className="text-xs font-bold text-amber-600">+{kpis.dueSoon} Due Soon</span>
-            )}
-          </div>
-          <span className="text-[11px] text-muted-foreground">Red (Overdue) & Yellow (&le;2d)</span>
-        </div>
+            <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
+              <span className="text-3xl sm:text-4xl font-black tracking-tight text-slate-900">
+                ₹{Math.round(kpis.pendingDispatchValue).toLocaleString('en-IN')}
+              </span>
+              {kpis.pendingDispatchValue >= 100000 && (
+                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white text-xs font-black shadow-2xs">
+                  {formatIndianCurrencyCompact(kpis.pendingDispatchValue)}
+                </span>
+              )}
+            </div>
 
-        {/* Completed */}
-        <div
-          onClick={() => setStatusFilter('COMPLETED')}
-          className={cn(
-            "p-3.5 rounded-xl border cursor-pointer transition-all shadow-2xs",
-            statusFilter === 'COMPLETED' ? "bg-emerald-500/10 border-emerald-500 shadow-sm" : "bg-card border-border hover:border-emerald-400"
-          )}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-emerald-600 uppercase tracking-wider">Completed</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600">
+              <span>
+                <b className="text-slate-900">{kpis.running}</b> Running PO Items
+              </span>
+              <span className="text-slate-300">•</span>
+              <span>
+                <b className="text-emerald-700">{kpis.totalPendingQty.toLocaleString('en-IN')}</b> Pending Boxes
+              </span>
+              <span className="text-slate-300">•</span>
+              <span>
+                Total Active PO Book: <b className="text-slate-900">₹{Math.round(kpis.activeOrderBookValue).toLocaleString('en-IN')}</b>
+              </span>
+              {filteredPendingSummary && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 font-bold">
+                  Filtered Pending: ₹{Math.round(filteredPendingSummary.pendingVal).toLocaleString('en-IN')} ({filteredPendingSummary.pendingQty.toLocaleString('en-IN')} pcs)
+                </span>
+              )}
+            </div>
           </div>
-          <div className="text-2xl font-black text-emerald-700 dark:text-emerald-400 mt-1.5">{kpis.completed}</div>
-          <span className="text-[11px] text-muted-foreground">Fully fulfilled or closed</span>
+
+          {/* Right Quick Executive Tiles (Crisp Light Cards) */}
+          <div className="grid grid-cols-3 gap-2.5 shrink-0">
+            {/* Balance to Make JC */}
+            <div
+              onClick={() => { setStatusFilter('RUNNING'); setViewMode('GROUPED'); }}
+              className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-indigo-50/70 border border-indigo-200/80 shadow-2xs cursor-pointer transition-all"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-indigo-600">
+                <span>Bal. for JC</span>
+                <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+              </div>
+              <div className="text-lg sm:text-xl font-black text-indigo-900 mt-0.5">
+                {kpis.totalBalanceForJc.toLocaleString('en-IN')}
+              </div>
+              <div className="text-[10px] text-slate-500 font-medium">Pcs to Job Card</div>
+            </div>
+
+            {/* Make Now <= 3d */}
+            <div
+              onClick={() => setViewMode('RADAR')}
+              className={cn(
+                "px-3.5 py-2.5 rounded-xl border shadow-2xs cursor-pointer transition-all",
+                kpis.makeNowBatches > 0
+                  ? "bg-amber-50 hover:bg-amber-100/80 border-amber-300 ring-1 ring-amber-300/60"
+                  : "bg-white hover:bg-amber-50/50 border-amber-200/80"
+              )}
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                <span>Make Now (≤3d)</span>
+                <Flame className="w-3.5 h-3.5 text-amber-600" />
+              </div>
+              <div className="text-lg sm:text-xl font-black text-amber-800 mt-0.5">
+                {kpis.makeNowBatches} {kpis.makeNowBatches === 1 ? 'Batch' : 'Batches'}
+              </div>
+              <div className="text-[10px] text-amber-700/80 font-semibold">Open Radar →</div>
+            </div>
+
+            {/* Completed POs */}
+            <div
+              onClick={() => { setStatusFilter('COMPLETED'); if (viewMode === 'RADAR') setViewMode('GROUPED'); }}
+              className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-emerald-50/70 border border-emerald-200/80 shadow-2xs cursor-pointer transition-all"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                <span>Completed</span>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              </div>
+              <div className="text-lg sm:text-xl font-black text-emerald-700 mt-0.5">
+                {kpis.completed}
+              </div>
+              <div className="text-[10px] text-slate-500 font-medium">of {kpis.total} total</div>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* ── Filters & Search Bar ── */}
-      <div className="p-3 bg-card border border-border rounded-xl flex flex-col md:flex-row gap-3 items-center justify-between shrink-0 shadow-2xs">
-        <div className="flex flex-1 w-full md:w-auto items-center gap-2">
-          {/* Search box */}
+      {/* ── View Mode Switcher + Filters & Search Bar ── */}
+      <div className="p-3 bg-card border border-border rounded-xl flex flex-col gap-3 shrink-0 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
+          {/* 3-Mode View Switcher */}
+          <div className="inline-flex items-center p-1 rounded-xl bg-secondary/70 border border-border gap-1">
+            <button
+              type="button"
+              onClick={() => setViewMode('GROUPED')}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-xs font-black transition-all inline-flex items-center gap-1.5',
+                viewMode === 'GROUPED'
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              Bulk PO Cards
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewMode('RADAR')}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-xs font-black transition-all inline-flex items-center gap-1.5',
+                viewMode === 'RADAR'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-amber-800 dark:text-amber-300 hover:bg-amber-500/10'
+              )}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              Production Radar
+              {kpis.makeNowBatches > 0 && (
+                <span className={cn(
+                  'px-1.5 py-0.2 rounded-full text-[10px] font-black',
+                  viewMode === 'RADAR' ? 'bg-white text-amber-700' : 'bg-amber-600 text-white'
+                )}>
+                  {kpis.makeNowBatches}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewMode('TABLE')}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5',
+                viewMode === 'TABLE'
+                  ? 'bg-foreground text-background shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <List className="w-3.5 h-3.5" />
+              Flat Table
+            </button>
+          </div>
+
+          {/* Status Pills */}
+          {viewMode !== 'RADAR' && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <button
+                onClick={() => setStatusFilter('ALL')}
+                className={cn(
+                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'ALL' ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground"
+                )}
+              >
+                All ({kpis.total})
+              </button>
+              <button
+                onClick={() => setStatusFilter('RUNNING')}
+                className={cn(
+                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'RUNNING' ? "bg-blue-600 text-white" : "bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20"
+                )}
+              >
+                Running ({kpis.running})
+              </button>
+              <button
+                onClick={() => setStatusFilter('ALERTS')}
+                className={cn(
+                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'ALERTS' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
+                )}
+              >
+                Alerts ({kpis.overdue + kpis.dueSoon})
+              </button>
+              <button
+                onClick={() => setStatusFilter('COMPLETED')}
+                className={cn(
+                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'COMPLETED' ? "bg-emerald-600 text-white" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                )}
+              >
+                Completed ({kpis.completed})
+              </button>
+              <button
+                onClick={() => setStatusFilter('DELETED')}
+                className={cn(
+                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'DELETED' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
+                )}
+              >
+                Deleted ({deletedPurchaseOrders.length})
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Search + Customer Filter */}
+        <div className="flex flex-1 w-full items-center gap-2">
           <div className="relative flex-1">
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
             <input
@@ -562,11 +825,10 @@ export default function PurchaseOrders() {
             )}
           </div>
 
-          {/* Customer filter */}
           <select
             value={customerFilter}
             onChange={e => setCustomerFilter(e.target.value)}
-            className="px-3 py-1.5 text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary max-w-[200px] font-medium"
+            className="px-3 py-1.5 text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary max-w-[220px] font-medium"
           >
             <option value="ALL">All Customers</option>
             {activeCustomers.map((c: any) => (
@@ -574,59 +836,53 @@ export default function PurchaseOrders() {
             ))}
           </select>
         </div>
-
-        {/* Status Pills */}
-        <div className="flex items-center gap-1.5 self-end md:self-auto overflow-x-auto w-full md:w-auto pb-1 md:pb-0">
-          <button
-            onClick={() => setStatusFilter('ALL')}
-            className={cn(
-              "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
-              statusFilter === 'ALL' ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground"
-            )}
-          >
-            All ({kpis.total})
-          </button>
-          <button
-            onClick={() => setStatusFilter('RUNNING')}
-            className={cn(
-              "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
-              statusFilter === 'RUNNING' ? "bg-blue-600 text-white" : "bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20"
-            )}
-          >
-            Running ({kpis.running})
-          </button>
-          <button
-            onClick={() => setStatusFilter('ALERTS')}
-            className={cn(
-              "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
-              statusFilter === 'ALERTS' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
-            )}
-          >
-            Alerts ({kpis.overdue + kpis.dueSoon})
-          </button>
-          <button
-            onClick={() => setStatusFilter('COMPLETED')}
-            className={cn(
-              "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
-              statusFilter === 'COMPLETED' ? "bg-emerald-600 text-white" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
-            )}
-          >
-            Completed ({kpis.completed})
-          </button>
-          <button
-            onClick={() => setStatusFilter('DELETED')}
-            className={cn(
-              "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
-              statusFilter === 'DELETED' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
-            )}
-          >
-            Deleted ({deletedPurchaseOrders.length})
-          </button>
-        </div>
       </div>
 
-      {/* ── Main Data Table ── */}
+      {/* ── Main Content Area: Bulk PO Cards / Production Radar / Flat Table ── */}
       <div className="flex-1 bg-card border border-border rounded-xl shadow-2xs overflow-hidden flex flex-col min-h-0">
+        {viewMode === 'RADAR' ? (
+          <ProductionRadarTab
+            enrichedOrders={enrichedOrders.filter((po) => {
+              if (customerFilter !== 'ALL') {
+                const match =
+                  po.customerId === customerFilter ||
+                  (po.customerName || '').toLowerCase() === customerFilter.toLowerCase();
+                if (!match) return false;
+              }
+              if (searchTerm.trim()) {
+                const q = searchTerm.trim().toLowerCase();
+                return (
+                  (po.poNo || '').toLowerCase().includes(q) ||
+                  (po.customerName || '').toLowerCase().includes(q) ||
+                  (po.productName || '').toLowerCase().includes(q)
+                );
+              }
+              return true;
+            })}
+            reels={reels}
+            onCreatePartJC={(po, schedule) => setJobCardLaunchContext({ po, schedule: schedule || null })}
+            onOpenRM={(po) => setSelectedPoForRM(po as any)}
+            onOpenSchedule={(po) => setSelectedPoForSchedule(po)}
+          />
+        ) : viewMode === 'GROUPED' && statusFilter !== 'DELETED' ? (
+          isLoading ? (
+            <div className="py-12 text-center text-muted-foreground text-sm">Loading Purchase Orders...</div>
+          ) : (
+            <BulkPOGroupedView
+              items={filteredOrders as EnrichedPOItem[]}
+              isAdmin={hasRole('ADMIN')}
+              closingPoId={closingPoId}
+              deletingPoId={deletingPoId}
+              onOpenSchedule={(po) => setSelectedPoForSchedule(po)}
+              onCreatePartJC={(po, schedule) => setJobCardLaunchContext({ po, schedule: schedule || null })}
+              onOpenRM={(po) => setSelectedPoForRM(po as any)}
+              onPrintJC={(jc) => setPrintingJobCard(jc)}
+              onDispatch={(po) => setSelectedPoForDispatch(po as any)}
+              onClosePo={(po) => handleClosePo(po as any)}
+              onDeletePo={(po) => handleDeletePo(po)}
+            />
+          )
+        ) : (
         <div className="flex-1 overflow-auto">
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider sticky top-0 z-10 border-b border-border backdrop-blur-sm">
@@ -801,34 +1057,39 @@ export default function PurchaseOrders() {
                             Deleted (No. Locked)
                           </span>
                         ) : (
-                          <div className="inline-flex items-center gap-1.5">
-                            {/* STRICT RULE: If Job Card already created -> Direct View, Print & PDF */}
-                            {po.jobCard ? (
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-center">
+                            {/* Multi-Part Job Cards: Show existing JC chips AND keep + Part JC active while Bal. for JC > 0 */}
+                            {Array.isArray(po.jobCards) && po.jobCards.map((jc: any) => (
                               <button
-                                onClick={() => setPrintingJobCard(po.jobCard)}
-                                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-all inline-flex items-center gap-1.5 hover:scale-105"
-                                title={`Job Card #${po.jobCard.jobCardNo} is already generated. Click to View, Print & Download PDF.`}
+                                key={jc.id}
+                                onClick={() => setPrintingJobCard(jc)}
+                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105"
+                                title={`Job Card #${jc.jobCardNo} (${Number(jc.orderQty || 0).toLocaleString('en-IN')} pcs). Click to View / Print / PDF.`}
                               >
-                                <Printer className="w-3.5 h-3.5" />
-                                <span>JC #{po.jobCard.jobCardNo}</span>
+                                <Printer className="w-3 h-3" />
+                                <span>#{jc.jobCardNo}</span>
                               </button>
-                            ) : po.rmStatus.isGreen ? (
+                            ))}
+
+                            {!po.isCompleted && (po.balanceForJc ?? po.balance) > 0 && (
                               <button
-                                onClick={() => setSelectedPoForJobCard(po)}
+                                onClick={() => setJobCardLaunchContext({ po, schedule: po.nextPendingSchedule || null })}
                                 className="px-2.5 py-1 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105"
-                                title="Generate Job Card against this PO (Paper Status: OK)"
+                                title={`Generate Part Job Card (Bal. for JC: ${(po.balanceForJc ?? po.balance).toLocaleString('en-IN')} pcs)`}
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
-                                <span>+ Job Card</span>
+                                <span>{po.jobCards?.length > 0 ? '+ Part JC' : '+ Job Card'}</span>
                               </button>
-                            ) : (
+                            )}
+
+                            {!po.isCompleted && (
                               <button
-                                onClick={() => setSelectedPoForRM(po)}
-                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-600 border border-red-500/30 transition-all inline-flex items-center gap-1"
-                                title="Job Card LOCKED: Paper is short. Click to select alternate deckle or record RM order to unlock!"
+                                onClick={() => setSelectedPoForSchedule(po)}
+                                className="px-2 py-1 text-xs font-bold rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 transition-colors inline-flex items-center gap-1"
+                                title="Manage Part-by-Part Delivery Schedule"
                               >
-                                <Lock className="w-3 h-3 text-red-600" />
-                                <span>Locked (Paper Short)</span>
+                                <Calendar className="w-3.5 h-3.5" />
+                                <span>{po.schedules?.length > 0 ? `${po.schedules.length}` : ''}</span>
                               </button>
                             )}
 
@@ -875,6 +1136,7 @@ export default function PurchaseOrders() {
             </tbody>
           </table>
         </div>
+        )}
 
         {/* Footer info bar */}
         <div className="px-4 py-2 border-t border-border bg-secondary/30 flex items-center justify-between text-xs text-muted-foreground shrink-0">
@@ -913,6 +1175,7 @@ export default function PurchaseOrders() {
           onSuccess={() => {
             setSelectedPoForDispatch(null);
             queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+            queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
           }}
         />
       )}
@@ -988,14 +1251,43 @@ export default function PurchaseOrders() {
         </div>
       )}
 
-      {/* 1-Click Job Card Modal */}
-      {selectedPoForJobCard && (
+      {/* Part-by-Part Delivery Schedule Manager Modal */}
+      {selectedPoForSchedule && (
+        <ManageScheduleModal
+          po={selectedPoForSchedule as any}
+          existingSchedules={selectedPoForSchedule.schedules || []}
+          onClose={() => setSelectedPoForSchedule(null)}
+          onSuccess={() => {
+            setSelectedPoForSchedule(null);
+            queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
+          }}
+        />
+      )}
+
+      {/* 1-Click Part / Full Job Card Modal */}
+      {jobCardLaunchContext && (
         <JobCardModal
-          initialPo={selectedPoForJobCard}
-          onClose={() => setSelectedPoForJobCard(null)}
+          initialPo={jobCardLaunchContext.po}
+          initialQtyOverride={
+            jobCardLaunchContext.schedule
+              ? jobCardLaunchContext.schedule.scheduledQty
+              : jobCardLaunchContext.po.balanceForJc > 0
+              ? jobCardLaunchContext.po.balanceForJc
+              : jobCardLaunchContext.po.orderQty
+          }
+          initialTargetDate={
+            jobCardLaunchContext.schedule
+              ? subtractDaysIso(jobCardLaunchContext.schedule.dispatchDate, 2)
+              : undefined
+          }
+          poBalanceForJc={jobCardLaunchContext.po.balanceForJc}
+          poAlreadyJcQty={jobCardLaunchContext.po.jcIssuedQty}
+          scheduleSlot={jobCardLaunchContext.schedule || null}
+          onClose={() => setJobCardLaunchContext(null)}
           onSuccess={(createdJobCard?: any) => {
-            setSelectedPoForJobCard(null);
+            setJobCardLaunchContext(null);
             queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+            queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
             queryClient.invalidateQueries({ queryKey: ['jobcards'] });
             queryClient.invalidateQueries({ queryKey: ['jobCards'] });
             queryClient.invalidateQueries({ queryKey: ['reels'] });

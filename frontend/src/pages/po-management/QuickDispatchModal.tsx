@@ -6,6 +6,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../contexts/AuthContext';
 import { executePOQuickDispatch, type PurchaseOrder, getPurchaseOrderBalance } from '../../lib/supabase/purchaseOrderService';
+import { applyDispatchFifoToSchedules } from '../../lib/supabase/poScheduleService';
 import { 
   lookupVehicle, 
   saveVehicleMapping, 
@@ -112,9 +113,13 @@ export default function QuickDispatchModal({ po, onClose, onSuccess }: QuickDisp
         user: user?.name || 'System'
       });
 
+      // 2b. Auto-sync dispatched qty FIFO across any linked delivery schedule slots
+      await applyDispatchFifoToSchedules(po.id, numQty, user?.name || 'System');
+
       // 3. Invalidate relevant queries so UI reflects immediately
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
+        queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] }),
         queryClient.invalidateQueries({ queryKey: ['finishGoods'] }),
         queryClient.invalidateQueries({ queryKey: ['finishGoodTransactions'] }),
         queryClient.invalidateQueries({ queryKey: ['jobcards'] })
