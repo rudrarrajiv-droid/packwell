@@ -516,7 +516,16 @@ export const buildJobCostingData = (
     let reelSize = layer.reqSize || snapshot.reelSize || '';
     let allocatedWeight = 0;
 
-    if (layer.allocatedReels && Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0) {
+    if (isHdpe) {
+      reelNumber = Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0
+        ? layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ')
+        : String(layer.allocatedReelNumber || '');
+      allocatedWeight =
+        snapCutSize > 0 && orderBoxQty > 0
+          ? calculateHdpeConsumption(snapCutSize, ups, orderBoxQty, snapReelSize).totalMtr
+          : Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
+      if (snapReelSize > 0) reelSize = snapReelSize;
+    } else if (layer.allocatedReels && Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0) {
       reelNumber = layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ');
       if (isCorrectedJobCard && (layer.requiredWeight !== undefined || layer.calculatedWeight !== undefined)) {
         allocatedWeight = Number(layer.requiredWeight ?? layer.calculatedWeight ?? 0);
@@ -537,8 +546,6 @@ export const buildJobCostingData = (
       } else {
         allocatedWeight = Number(layer.allocatedReelWeight || layer.requiredWeight || 0);
       }
-    } else if (isHdpe && snapCutSize > 0 && orderBoxQty > 0) {
-      allocatedWeight = calculateHdpeConsumption(snapCutSize, ups, orderBoxQty, snapReelSize).totalMtr;
     } else {
       allocatedWeight = Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
     }
@@ -567,25 +574,29 @@ export const buildJobCostingData = (
     }
 
     if (reelRate === undefined || reelRate === null || reelRate === 0) {
-      if (specChanged || allocSpecMismatch) {
-        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
-      }
-      if (!reelRate || reelRate === 0) {
-        if (layer.allocatedReels && layer.allocatedReels.length > 0) {
-          const firstReelNo = String(layer.allocatedReels[0].reelNumber || '').trim().toUpperCase();
-          const firstReelId = String(layer.allocatedReels[0].reelId || '');
-          reelRate = reelRateMap[firstReelNo] || reelRateMap[firstReelId] || 0;
-        } else if (reelNumber) {
-          reelRate = reelRateMap[reelNumber.trim().toUpperCase()] || 0;
-        } else {
-          reelRate = 0;
+      if (isHdpe) {
+        reelRate = lookupPaperSpecRate(90, '', 'HDPE', reelsInventory, effectiveReelSize);
+      } else {
+        if (specChanged || allocSpecMismatch) {
+          reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
         }
-      }
+        if (!reelRate || reelRate === 0) {
+          if (layer.allocatedReels && layer.allocatedReels.length > 0) {
+            const firstReelNo = String(layer.allocatedReels[0].reelNumber || '').trim().toUpperCase();
+            const firstReelId = String(layer.allocatedReels[0].reelId || '');
+            reelRate = reelRateMap[firstReelNo] || reelRateMap[firstReelId] || 0;
+          } else if (reelNumber) {
+            reelRate = reelRateMap[reelNumber.trim().toUpperCase()] || 0;
+          } else {
+            reelRate = 0;
+          }
+        }
 
-      // Smart Fallback: If reel rate is still 0 (e.g. reel allocation skipped, or reel had no rate),
-      // auto-fetch latest purchase rate from inventory matching paper spec (HDPE: Reel Size, Paper: GSM + BF + Type)
-      if (!reelRate || reelRate === 0) {
-        reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
+        // Smart Fallback: If reel rate is still 0 (e.g. reel allocation skipped, or reel had no rate),
+        // auto-fetch latest purchase rate from inventory matching paper spec (HDPE: Reel Size, Paper: GSM + BF + Type)
+        if (!reelRate || reelRate === 0) {
+          reelRate = lookupPaperSpecRate(gsm, bf, paperType, reelsInventory, effectiveReelSize);
+        }
       }
     }
 

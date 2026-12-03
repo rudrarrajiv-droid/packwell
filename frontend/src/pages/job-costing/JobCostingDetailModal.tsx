@@ -911,12 +911,20 @@ export default function JobCostingDetailModal({
                   <th className="p-3 w-32">Layer</th>
                   <th className="p-3 w-40">Paper Spec</th>
                   <th className="p-3 w-20 text-center">Reel Size</th>
-                  <th className="p-3 text-right min-w-[140px]">Alloc. Wt</th>
-                  <th className="p-3 text-right">Rate (₹/Kg)</th>
+                  <th className="p-3 text-right min-w-[140px]">
+                    {stats.hasHdpeLayer ? 'Alloc. (Kg / Mtr)' : 'Alloc. Wt'}
+                  </th>
+                  <th className="p-3 text-right">
+                    {stats.hasHdpeLayer ? 'Rate (₹/Kg | /Mtr)' : 'Rate (₹/Kg)'}
+                  </th>
                   <th className="p-3 text-right">Alloc. Value</th>
-                  <th className="p-3 text-center bg-blue-50/50 min-w-[130px]">DPR Wt (Kg)</th>
+                  <th className="p-3 text-center bg-blue-50/50 min-w-[130px]">
+                    {stats.hasHdpeLayer ? 'DPR (Kg / Mtr)' : 'DPR Wt (Kg)'}
+                  </th>
                   <th className="p-3 text-right bg-blue-50/50">DPR Value</th>
-                  <th className="p-3 text-right bg-amber-50/40">Less Box Loss (Kg)</th>
+                  <th className="p-3 text-right bg-amber-50/40">
+                    {stats.hasHdpeLayer ? 'Less Box Loss (Kg / Mtr)' : 'Less Box Loss (Kg)'}
+                  </th>
                   <th className="p-3 text-right bg-amber-50/40">Less Box Loss (₹)</th>
                 </tr>
               </thead>
