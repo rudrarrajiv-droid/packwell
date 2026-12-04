@@ -74,6 +74,7 @@ img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
   html, body {
     width: 100% !important;
     height: auto !important;
+    min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
     background: white !important;
@@ -83,7 +84,7 @@ img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
   body * {
     visibility: hidden;
   }
-  /* When printing a Job Card, collapse all non-JobCard branches out of flow so only 1 page ever prints (never a repeated Page 2) */
+  /* When printing a Job Card, collapse all non-JobCard branches and strip ancestor padding/fixed containers */
   body:has(#job-card-print-area) #root > :not(:has(#job-card-print-area)),
   body:has(#job-card-print-area) #root > div > :not(:has(#job-card-print-area)),
   body:has(#job-card-print-area) main > :not(:has(#job-card-print-area)),
@@ -91,30 +92,42 @@ img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
   body:has(#job-card-print-area) main > div > div > :not(:has(#job-card-print-area)) {
     display: none !important;
   }
+  body:has(#job-card-print-area) #root,
+  body:has(#job-card-print-area) #root main:has(#job-card-print-area),
+  body:has(#job-card-print-area) #root div:has(#job-card-print-area) {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    background: white !important;
+    transform: none !important;
+  }
   /* Show only the print view container and its children */
   .print-view-container, .print-view-container *,
   #job-card-print-area, #job-card-print-area * {
     visibility: visible !important;
   }
   #job-card-print-area {
-    position: relative !important;
-    left: auto !important;
-    top: auto !important;
-    width: calc(100% / var(--jc-print-zoom, 1)) !important;
-    max-width: none !important;
-    min-height: calc(272mm / var(--jc-print-zoom, 1)) !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 0 !important;
     height: auto !important;
     max-height: none !important;
-    zoom: var(--jc-print-zoom, 1);
     overflow: visible !important;
     margin: 0 !important;
     padding: 0 !important;
     box-sizing: border-box !important;
     background: white !important;
     box-shadow: none !important;
-    page-break-after: avoid !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
   }
   .print-view-container:not(#job-card-print-area) {
     position: static !important;

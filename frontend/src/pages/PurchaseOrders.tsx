@@ -1,4 +1,6 @@
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { useOutletContext } from 'react-router-dom';
 import {
   Plus, Search, Download, Trash2, CheckCircle2, Clock, AlertTriangle,
   Layers, Truck, Sparkles, Filter, X, ChevronRight, FileText, Check, AlertCircle, Eye,
@@ -141,9 +143,10 @@ export function getDeliveryAlert(deliveryDateStr?: string | null, isCompleted?: 
 export default function PurchaseOrders() {
   const { user, hasRole } = useAuth();
   const queryClient = useQueryClient();
+  const outletContext = useOutletContext<{ headerSlotEl?: HTMLDivElement | null } | null>();
 
   // Search, View & Filter state
-  const [viewMode, setViewMode] = useState<'GROUPED' | 'RADAR' | 'TABLE'>('GROUPED');
+  const [viewMode, setViewMode] = useState<'GROUPED' | 'RADAR' | 'TABLE'>('TABLE');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'ALERTS' | 'COMPLETED' | 'DELETED'>('RUNNING');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
@@ -303,9 +306,8 @@ export default function PurchaseOrders() {
     });
   }, [purchaseOrders, products, reels, allJobCards, allSchedules]);
 
-  // Executive KPIs (Owner Value Rollup + Schedule Radar counts)
-  const kpis = useMemo(() => {
-    const total = enrichedOrders.length;
+  const computePOStats = (orders: any[]) => {
+    const total = orders.length;
     let running = 0;
     let overdue = 0;
     let dueSoon = 0;
@@ -317,7 +319,7 @@ export default function PurchaseOrders() {
     let totalBalanceForJc = 0;
     let makeNowBatches = 0;
 
-    for (const po of enrichedOrders) {
+    for (const po of orders) {
       if (po.isCompleted) {
         completed++;
       } else {
@@ -327,10 +329,10 @@ export default function PurchaseOrders() {
         totalPendingQty += Number(po.balance || 0);
         totalBalanceForJc += Number(po.balanceForJc || 0);
         makeNowBatches += Number(po.makeNowCount || 0);
-        if (po.alert.isOverdue) overdue++;
-        else if (po.alert.isDueSoon) dueSoon++;
+        if (po.alert?.isOverdue) overdue++;
+        else if (po.alert?.isDueSoon) dueSoon++;
         const effectiveRm = po.batchRmStatus || po.rmStatus;
-        if (!effectiveRm.isGreen) paperShortage++;
+        if (effectiveRm && !effectiveRm.isGreen) paperShortage++;
       }
     }
 
@@ -347,7 +349,10 @@ export default function PurchaseOrders() {
       totalBalanceForJc,
       makeNowBatches,
     };
-  }, [enrichedOrders]);
+  };
+
+  // Global KPIs (for filter pill counts)
+  const kpis = useMemo(() => computePOStats(enrichedOrders), [enrichedOrders]);
 
   const enrichedDeletedOrders = useMemo(() => {
     return deletedPurchaseOrders.map(po => {
@@ -535,233 +540,197 @@ export default function PurchaseOrders() {
     }
   };
 
-  const filteredPendingSummary = useMemo(() => {
-    const isFiltered = customerFilter !== 'ALL' || searchTerm.trim().length > 0;
-    if (!isFiltered || statusFilter === 'DELETED') return null;
-    let pendingVal = 0;
-    let pendingQty = 0;
-    let count = 0;
-    for (const po of filteredOrders) {
-      if (!po.isCompleted && !po.isDeleted) {
-        pendingVal += Number(po.pendingValue || 0);
-        pendingQty += Number(po.balance || 0);
-        count++;
-      }
-    }
-    return { pendingVal, pendingQty, count };
-  }, [filteredOrders, customerFilter, searchTerm, statusFilter]);
+  // Filtered KPIs for Top Summary Bar (reacts to Customer, Search & Status filters)
+  const displayKpis = useMemo(() => computePOStats(filteredOrders), [filteredOrders]);
+  const isPoListFiltered =
+    customerFilter !== 'ALL' ||
+    searchTerm.trim().length > 0 ||
+    statusFilter === 'ALERTS' ||
+    statusFilter === 'COMPLETED' ||
+    statusFilter === 'DELETED';
+
+  const topBarSummary = (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-gradient-to-r from-emerald-50/95 via-white to-indigo-50/90 border border-emerald-200/90 border-l-4 border-l-emerald-600 px-3 py-1.5 shadow-2xs">
+      {/* Primary Highlight: Total Pending PO Value */}
+      <div
+        onClick={() => { setStatusFilter('RUNNING'); if (viewMode === 'RADAR') setViewMode('TABLE'); }}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 cursor-pointer min-w-0"
+      >
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-black uppercase tracking-wider whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+            Total Pending PO Value{isPoListFiltered ? ' (Filtered)' : ''}
+          </span>
+          <span className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 leading-none">
+            ₹{Math.round(displayKpis.pendingDispatchValue).toLocaleString('en-IN')}
+          </span>
+          {displayKpis.pendingDispatchValue >= 100000 && (
+            <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-black shadow-2xs whitespace-nowrap">
+              {formatIndianCurrencyCompact(displayKpis.pendingDispatchValue)}
+            </span>
+          )}
+        </div>
+
+        <div className="hidden md:flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600">
+          <span><b className="text-slate-900">{displayKpis.running}</b> Running</span>
+          <span className="text-slate-300">•</span>
+          <span><b className="text-emerald-700">{displayKpis.totalPendingQty.toLocaleString('en-IN')}</b> Pending Boxes</span>
+          <span className="text-slate-300 hidden xl:inline">•</span>
+          <span className="hidden xl:inline">Book: <b className="text-slate-900">₹{Math.round(displayKpis.activeOrderBookValue).toLocaleString('en-IN')}</b></span>
+        </div>
+
+        {displayKpis.overdue > 0 && (
+          <span
+            onClick={(e) => { e.stopPropagation(); setStatusFilter('ALERTS'); if (viewMode === 'RADAR') setViewMode('TABLE'); }}
+            className="px-2 py-0.5 rounded-full bg-red-100 border border-red-300 text-red-700 text-[10px] font-black hover:bg-red-200 transition-colors whitespace-nowrap"
+          >
+            🔴 {displayKpis.overdue} Overdue{displayKpis.dueSoon > 0 ? ` + ${displayKpis.dueSoon} Due` : ''}
+          </span>
+        )}
+      </div>
+
+      {/* Compact Executive KPI Chips */}
+      <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => { setStatusFilter('RUNNING'); if (viewMode === 'RADAR') setViewMode('TABLE'); }}
+          className="px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-indigo-200/80 text-left transition-colors flex items-center gap-1.5"
+          title="Pcs pending to make Job Card"
+        >
+          <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
+          <span className="text-[10px] font-bold uppercase text-indigo-600">Bal. JC:</span>
+          <span className="text-xs font-black text-indigo-900">{displayKpis.totalBalanceForJc.toLocaleString('en-IN')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setViewMode('RADAR')}
+          className={cn(
+            "px-2.5 py-1 rounded-lg border text-left transition-colors flex items-center gap-1.5",
+            displayKpis.makeNowBatches > 0
+              ? "bg-amber-50 hover:bg-amber-100 border-amber-300"
+              : "bg-white hover:bg-amber-50 border-amber-200/80"
+          )}
+          title="Open Production Radar (≤3d)"
+        >
+          <Flame className="w-3 h-3 text-amber-600 shrink-0" />
+          <span className="text-[10px] font-bold uppercase text-amber-700">Make Now:</span>
+          <span className="text-xs font-black text-amber-800">{displayKpis.makeNowBatches}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => { setStatusFilter('COMPLETED'); if (viewMode === 'RADAR') setViewMode('TABLE'); }}
+          className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-200/80 text-left transition-colors flex items-center gap-1.5"
+          title="View Completed POs"
+        >
+          <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+          <span className="text-[10px] font-bold uppercase text-emerald-700">Done:</span>
+          <span className="text-xs font-black text-emerald-700">{kpis.completed}/{kpis.total}</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="h-full flex flex-col p-4 sm:p-6 space-y-5 overflow-hidden">
-      {/* ── Top Header ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0">
-        <div>
-          <h1 className="text-2xl font-black tracking-tight text-foreground flex items-center gap-2">
-            Purchase Orders
-            <span className="text-xs px-2.5 py-0.5 font-bold rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-              Active Master Data
-            </span>
-          </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Strict RM Paper Verification, 1-Click Job Card, and Auto-Synced Dispatch
-          </p>
-        </div>
+    <div className="h-full flex flex-col space-y-2.5 overflow-hidden">
+      {/* Portal Total Pending PO Value into Top Header Bar (fallback inline if no portal slot) */}
+      {outletContext?.headerSlotEl
+        ? createPortal(topBarSummary, outletContext.headerSlotEl)
+        : topBarSummary}
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={handleExportExcel}
-            className="px-3.5 py-2 text-sm font-bold rounded-xl border border-border bg-card hover:bg-muted text-foreground transition-colors flex items-center gap-1.5 shadow-2xs"
-          >
-            <Download className="w-4 h-4 text-muted-foreground" />
-            <span>Export Excel</span>
-          </button>
-
-          <button
-            onClick={() => setIsAddModalOpen(true)}
-            className="px-4 py-2 text-sm font-bold rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground transition-all shadow-md hover:shadow-lg flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>+ New Purchase Order</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ── HIGHLIGHTED EXECUTIVE BANNER: TOTAL PENDING PO VALUE (WORK IN HAND) ── */}
-      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-50/95 via-white to-indigo-50/90 text-slate-900 border border-emerald-200/90 border-l-4 border-l-emerald-600 shadow-sm px-5 py-4 shrink-0">
-        {/* Soft airy glow accents */}
-        <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-indigo-200/35 blur-3xl" />
-        <div className="pointer-events-none absolute -left-12 -bottom-12 h-36 w-36 rounded-full bg-emerald-200/40 blur-3xl" />
-
-        <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          {/* Primary Highlight: Total Pending PO Value */}
-          <div
-            onClick={() => { setStatusFilter('RUNNING'); if (viewMode === 'RADAR') setViewMode('GROUPED'); }}
-            className="cursor-pointer group"
-          >
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] font-black uppercase tracking-wider">
-                <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-                Total Pending PO Value • Work In Hand
-              </span>
-              {kpis.overdue > 0 && (
-                <span
-                  onClick={(e) => { e.stopPropagation(); setStatusFilter('ALERTS'); if (viewMode === 'RADAR') setViewMode('GROUPED'); }}
-                  className="px-2 py-0.5 rounded-full bg-red-100 border border-red-300 text-red-700 text-[10px] font-black hover:bg-red-200 transition-colors"
-                >
-                  🔴 {kpis.overdue} Overdue{kpis.dueSoon > 0 ? ` + ${kpis.dueSoon} Due Soon` : ''}
-                </span>
-              )}
-            </div>
-
-            <div className="mt-1.5 flex items-baseline gap-2.5 flex-wrap">
-              <span className="text-3xl sm:text-4xl font-black tracking-tight text-slate-900">
-                ₹{Math.round(kpis.pendingDispatchValue).toLocaleString('en-IN')}
-              </span>
-              {kpis.pendingDispatchValue >= 100000 && (
-                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-600 text-white text-xs font-black shadow-2xs">
-                  {formatIndianCurrencyCompact(kpis.pendingDispatchValue)}
-                </span>
-              )}
-            </div>
-
-            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600">
-              <span>
-                <b className="text-slate-900">{kpis.running}</b> Running PO Items
-              </span>
-              <span className="text-slate-300">•</span>
-              <span>
-                <b className="text-emerald-700">{kpis.totalPendingQty.toLocaleString('en-IN')}</b> Pending Boxes
-              </span>
-              <span className="text-slate-300">•</span>
-              <span>
-                Total Active PO Book: <b className="text-slate-900">₹{Math.round(kpis.activeOrderBookValue).toLocaleString('en-IN')}</b>
-              </span>
-              {filteredPendingSummary && (
-                <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-900 font-bold">
-                  Filtered Pending: ₹{Math.round(filteredPendingSummary.pendingVal).toLocaleString('en-IN')} ({filteredPendingSummary.pendingQty.toLocaleString('en-IN')} pcs)
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Right Quick Executive Tiles (Crisp Light Cards) */}
-          <div className="grid grid-cols-3 gap-2.5 shrink-0">
-            {/* Balance to Make JC */}
-            <div
-              onClick={() => { setStatusFilter('RUNNING'); setViewMode('GROUPED'); }}
-              className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-indigo-50/70 border border-indigo-200/80 shadow-2xs cursor-pointer transition-all"
-            >
-              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-indigo-600">
-                <span>Bal. for JC</span>
-                <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-              </div>
-              <div className="text-lg sm:text-xl font-black text-indigo-900 mt-0.5">
-                {kpis.totalBalanceForJc.toLocaleString('en-IN')}
-              </div>
-              <div className="text-[10px] text-slate-500 font-medium">Pcs to Job Card</div>
-            </div>
-
-            {/* Make Now <= 3d */}
-            <div
-              onClick={() => setViewMode('RADAR')}
-              className={cn(
-                "px-3.5 py-2.5 rounded-xl border shadow-2xs cursor-pointer transition-all",
-                kpis.makeNowBatches > 0
-                  ? "bg-amber-50 hover:bg-amber-100/80 border-amber-300 ring-1 ring-amber-300/60"
-                  : "bg-white hover:bg-amber-50/50 border-amber-200/80"
-              )}
-            >
-              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-amber-700">
-                <span>Make Now (≤3d)</span>
-                <Flame className="w-3.5 h-3.5 text-amber-600" />
-              </div>
-              <div className="text-lg sm:text-xl font-black text-amber-800 mt-0.5">
-                {kpis.makeNowBatches} {kpis.makeNowBatches === 1 ? 'Batch' : 'Batches'}
-              </div>
-              <div className="text-[10px] text-amber-700/80 font-semibold">Open Radar →</div>
-            </div>
-
-            {/* Completed POs */}
-            <div
-              onClick={() => { setStatusFilter('COMPLETED'); if (viewMode === 'RADAR') setViewMode('GROUPED'); }}
-              className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-emerald-50/70 border border-emerald-200/80 shadow-2xs cursor-pointer transition-all"
-            >
-              <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                <span>Completed</span>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              </div>
-              <div className="text-lg sm:text-xl font-black text-emerald-700 mt-0.5">
-                {kpis.completed}
-              </div>
-              <div className="text-[10px] text-slate-500 font-medium">of {kpis.total} total</div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── View Mode Switcher + Filters & Search Bar ── */}
-      <div className="p-3 bg-card border border-border rounded-xl flex flex-col gap-3 shrink-0 shadow-2xs">
+      {/* ── Compact Toolbar: Title + View Switcher + Actions + Filters & Search ── */}
+      <div className="p-2.5 bg-card border border-border rounded-xl flex flex-col gap-2 shrink-0 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
-          {/* 3-Mode View Switcher */}
-          <div className="inline-flex items-center p-1 rounded-xl bg-secondary/70 border border-border gap-1">
-            <button
-              type="button"
-              onClick={() => setViewMode('GROUPED')}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-black transition-all inline-flex items-center gap-1.5',
-                viewMode === 'GROUPED'
-                  ? 'bg-primary text-primary-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              Bulk PO Cards
-            </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-lg font-black tracking-tight text-foreground flex items-center gap-1.5">
+              Purchase Orders
+              <span className="text-[10px] px-2 py-0.5 font-bold rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
+                Active Master Data
+              </span>
+            </h1>
 
-            <button
-              type="button"
-              onClick={() => setViewMode('RADAR')}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-black transition-all inline-flex items-center gap-1.5',
-                viewMode === 'RADAR'
-                  ? 'bg-amber-600 text-white shadow-xs'
-                  : 'text-amber-800 dark:text-amber-300 hover:bg-amber-500/10'
-              )}
-            >
-              <Flame className="w-3.5 h-3.5" />
-              Production Radar
-              {kpis.makeNowBatches > 0 && (
-                <span className={cn(
-                  'px-1.5 py-0.2 rounded-full text-[10px] font-black',
-                  viewMode === 'RADAR' ? 'bg-white text-amber-700' : 'bg-amber-600 text-white'
-                )}>
-                  {kpis.makeNowBatches}
-                </span>
-              )}
-            </button>
+            {/* 3-Mode View Switcher */}
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-secondary/70 border border-border gap-0.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('GROUPED')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md text-xs font-black transition-all inline-flex items-center gap-1.5',
+                  viewMode === 'GROUPED'
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Bulk PO Cards
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setViewMode('TABLE')}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-bold transition-all inline-flex items-center gap-1.5',
-                viewMode === 'TABLE'
-                  ? 'bg-foreground text-background shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              <List className="w-3.5 h-3.5" />
-              Flat Table
-            </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('RADAR')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md text-xs font-black transition-all inline-flex items-center gap-1.5',
+                  viewMode === 'RADAR'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'text-amber-800 dark:text-amber-300 hover:bg-amber-500/10'
+                )}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                Production Radar
+                {kpis.makeNowBatches > 0 && (
+                  <span className={cn(
+                    'px-1.5 py-0.2 rounded-full text-[10px] font-black',
+                    viewMode === 'RADAR' ? 'bg-white text-amber-700' : 'bg-amber-600 text-white'
+                  )}>
+                    {kpis.makeNowBatches}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setViewMode('TABLE')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md text-xs font-bold transition-all inline-flex items-center gap-1.5',
+                  viewMode === 'TABLE'
+                    ? 'bg-foreground text-background shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <List className="w-3.5 h-3.5" />
+                Flat Table
+              </button>
+            </div>
           </div>
 
-          {/* Status Pills */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleExportExcel}
+              className="px-3 py-1.5 text-xs font-bold rounded-lg border border-border bg-card hover:bg-muted text-foreground transition-colors flex items-center gap-1.5 shadow-2xs"
+            >
+              <Download className="w-3.5 h-3.5 text-muted-foreground" />
+              <span>Export Excel</span>
+            </button>
+
+            <button
+              onClick={() => setIsAddModalOpen(true)}
+              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground transition-all shadow-sm hover:shadow-md flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>+ New Purchase Order</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Status Pills + Search + Customer Filter in one tight row */}
+        <div className="flex flex-wrap items-center gap-2">
           {viewMode !== 'RADAR' && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="flex items-center gap-1 overflow-x-auto">
               <button
                 onClick={() => setStatusFilter('ALL')}
                 className={cn(
-                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
                   statusFilter === 'ALL' ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -770,7 +739,7 @@ export default function PurchaseOrders() {
               <button
                 onClick={() => setStatusFilter('RUNNING')}
                 className={cn(
-                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
                   statusFilter === 'RUNNING' ? "bg-blue-600 text-white" : "bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20"
                 )}
               >
@@ -779,7 +748,7 @@ export default function PurchaseOrders() {
               <button
                 onClick={() => setStatusFilter('ALERTS')}
                 className={cn(
-                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
                   statusFilter === 'ALERTS' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
                 )}
               >
@@ -788,7 +757,7 @@ export default function PurchaseOrders() {
               <button
                 onClick={() => setStatusFilter('COMPLETED')}
                 className={cn(
-                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
                   statusFilter === 'COMPLETED' ? "bg-emerald-600 text-white" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
                 )}
               >
@@ -797,7 +766,7 @@ export default function PurchaseOrders() {
               <button
                 onClick={() => setStatusFilter('DELETED')}
                 className={cn(
-                  "px-3 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
                   statusFilter === 'DELETED' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
                 )}
               >
@@ -805,21 +774,18 @@ export default function PurchaseOrders() {
               </button>
             </div>
           )}
-        </div>
 
-        {/* Search + Customer Filter */}
-        <div className="flex flex-1 w-full items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-muted-foreground" />
             <input
               type="text"
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
               placeholder="Search by PO No, Customer, Product, Artwork..."
-              className="w-full pl-9 pr-8 py-1.5 text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary shadow-2xs"
+              className="w-full pl-8 pr-7 py-1 text-xs sm:text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary shadow-2xs"
             />
             {searchTerm && (
-              <button onClick={() => setSearchTerm('')} className="absolute right-2.5 top-2.5 text-muted-foreground hover:text-foreground text-xs">
+              <button onClick={() => setSearchTerm('')} className="absolute right-2 top-1.5 text-muted-foreground hover:text-foreground text-xs">
                 ✕
               </button>
             )}
@@ -828,7 +794,7 @@ export default function PurchaseOrders() {
           <select
             value={customerFilter}
             onChange={e => setCustomerFilter(e.target.value)}
-            className="px-3 py-1.5 text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary max-w-[220px] font-medium"
+            className="px-2.5 py-1 text-xs sm:text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary max-w-[200px] font-medium"
           >
             <option value="ALL">All Customers</option>
             {activeCustomers.map((c: any) => (

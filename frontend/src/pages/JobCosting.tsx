@@ -1,10 +1,11 @@
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { useOutletContext } from 'react-router-dom';
 import {
   Calculator, Search, Download, Calendar,
   TrendingUp, TrendingDown, AlertTriangle, Layers,
-  Eye, RefreshCw, Sparkles, Gauge, ArrowRight, FileText,
+  Eye, RefreshCw, Sparkles, FileText,
   Printer, X, ArrowUpDown
 } from 'lucide-react';
 import { getAllJobCards } from '../lib/supabase/jobCardService';
@@ -161,6 +162,7 @@ const getPendingLabel = (row: JobCostingData): string => {
 
 export default function JobCosting() {
   const queryClient = useQueryClient();
+  const outletContext = useOutletContext<{ headerSlotEl?: HTMLDivElement | null } | null>();
   const currentYearMonth = useMemo(() => getCurrentYearMonth(), []);
   const initialRange = useMemo(() => getMonthRange(currentYearMonth), [currentYearMonth]);
 
@@ -515,217 +517,167 @@ export default function JobCosting() {
     exportToExcel(exportData, `Job_Full_Costing_Report_${safeLabel}`);
   };
 
-  return (
-    <div className="space-y-6 pb-12">
-      {/* Top Header Banner */}
-      <div className="bg-card p-6 rounded-2xl border border-border shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-3 bg-gradient-to-br from-blue-600 to-indigo-700 text-white rounded-2xl shadow-md shadow-blue-600/20">
-            <Calculator className="w-7 h-7" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-black text-foreground tracking-tight">
-                Job Card Full Costing &amp; P/L Sheet
-              </h1>
-              <span className="text-[11px] font-black uppercase tracking-wider px-2.5 py-0.5 bg-blue-100 text-blue-900 rounded-full border border-blue-300 shadow-xs">
-                {periodLabel}
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              Full Costing = (DPR Value + DPR Weight × Conv. Rate) + 5% vs Sale Value (Manf Qty × Sale Rate)
-            </p>
-          </div>
+  const topBarKpiBoxes = (
+    <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
+      {/* 1. Total Applicable Jobs */}
+      <div className="bg-background/80 px-2.5 py-1.5 rounded-xl border border-border shadow-2xs flex flex-col justify-center min-w-0">
+        <div className="flex items-center justify-between gap-1 text-muted-foreground text-[10px] font-bold uppercase tracking-wider">
+          <span className="truncate">Total Applicable Jobs</span>
+          <Layers className="w-3.5 h-3.5 text-blue-600 shrink-0" />
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/conversion-cost"
-            className="flex items-center gap-2 px-3.5 py-2 bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 rounded-xl text-xs font-black transition shadow-xs"
-            title="Click to edit Standard Conversion Rate"
-          >
-            <Gauge className="w-4 h-4 text-amber-700" />
-            <span>Std Conv: ₹{standardRate.toFixed(2)}/Kg</span>
-            <ArrowRight className="w-3.5 h-3.5 text-amber-700" />
-          </Link>
-
-          <button
-            onClick={() => refetchJobCards()}
-            className="flex items-center gap-1.5 px-3 py-2 bg-secondary text-secondary-foreground hover:bg-secondary/80 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
-            title="Refresh Data"
-          >
-            <RefreshCw className="w-4 h-4" />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            onClick={handleExportExcel}
-            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>Export Excel</span>
-          </button>
+        <div className="mt-0.5 flex items-baseline gap-1.5 min-w-0">
+          <span className="text-lg font-black text-foreground leading-none">{summary.totalCards}</span>
+          <span className="text-[10px] text-muted-foreground font-semibold truncate">({periodLabel})</span>
+        </div>
+        <div className="mt-0.5 text-[10px] text-muted-foreground font-medium flex items-center gap-1.5 truncate">
+          <span className="text-emerald-600 font-bold">{summary.profitCount} P</span>
+          <span>•</span>
+          <span className="text-red-600 font-bold">{summary.lossCount} L</span>
+          <span>•</span>
+          <span className="text-amber-600 font-bold">{summary.pendingCount} Pend</span>
         </div>
       </div>
 
-      {/* Report Mode Switcher: Full Job Costing vs Paper P/L Report */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-2.5 rounded-2xl border border-border shadow-xs">
-        <div className="inline-flex items-center p-1 rounded-xl bg-secondary/70 border border-border gap-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab('FULL_COSTING')}
-            className={cn(
-              'px-4 py-2 rounded-lg text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
-              activeTab === 'FULL_COSTING'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>Full Job Costing (P/L)</span>
-            <span
-              className={cn(
-                'px-1.5 py-0.5 rounded-full text-[10px] font-black',
-                activeTab === 'FULL_COSTING' ? 'bg-white/20 text-white' : 'bg-background text-foreground'
-              )}
-            >
-              {periodCounts.total}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('PAPER_PL')}
-            className={cn(
-              'px-4 py-2 rounded-lg text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
-              activeTab === 'PAPER_PL'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-emerald-800 hover:bg-emerald-500/10'
-            )}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Paper P/L Report</span>
-            <span
-              className={cn(
-                'px-1.5 py-0.5 rounded-full text-[10px] font-black',
-                activeTab === 'PAPER_PL' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
-              )}
-            >
-              {periodDprCount} DPR
-            </span>
-          </button>
+      {/* 2. Total Sale vs Mfg Cost */}
+      <div className="bg-background/80 px-2.5 py-1.5 rounded-xl border border-border shadow-2xs flex flex-col justify-center min-w-0">
+        <div className="flex items-center justify-between gap-1 text-muted-foreground text-[10px] font-bold uppercase tracking-wider">
+          <span className="truncate">Total Sale vs Mfg Cost</span>
+          <TrendingUp className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
         </div>
-
-        <span className="text-[11px] font-semibold text-muted-foreground">
-          {activeTab === 'PAPER_PL'
-            ? 'Pure Paper Variance: Allocated Value vs Actual DPR Value (DPR-filled jobs only, Highest Loss → Highest Profit)'
-            : 'Complete Job Profitability: Paper + Conversion + 5% Margin vs Sale Value'}
-        </span>
+        <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
+          <span className="text-lg font-black text-indigo-700 leading-none truncate">
+            ₹{summary.totalSale.toLocaleString()}
+          </span>
+        </div>
+        <div className="mt-0.5 text-[10px] text-slate-600 font-semibold truncate">
+          Mfg Cost: <strong>₹{summary.totalMfgCost.toLocaleString()}</strong>
+        </div>
       </div>
 
-      {/* Executive Overview Cards (Full Costing Tab Only) */}
-      {activeTab === 'FULL_COSTING' && (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-card p-5 rounded-2xl border border-border shadow-sm">
-          <div className="flex items-center justify-between text-muted-foreground text-xs font-bold uppercase tracking-wider">
-            <span>Total Applicable Jobs</span>
-            <Layers className="w-4 h-4 text-blue-600" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-foreground">{summary.totalCards}</span>
-            <span className="text-xs text-muted-foreground font-semibold">Jobs ({periodLabel})</span>
-          </div>
-          <div className="mt-2 text-xs text-muted-foreground font-medium flex items-center gap-3">
-            <span className="text-emerald-600 font-bold">{summary.profitCount} Profit</span>
-            <span>•</span>
-            <span className="text-red-600 font-bold">{summary.lossCount} Loss</span>
-            <span>•</span>
-            <span className="text-amber-600 font-bold">{summary.pendingCount} Pending</span>
-          </div>
+      {/* 3. Profit vs Loss Breakup */}
+      <div className="bg-background/80 px-2.5 py-1.5 rounded-xl border border-border shadow-2xs flex flex-col justify-center min-w-0">
+        <div className="flex items-center justify-between gap-1 text-muted-foreground text-[10px] font-bold uppercase tracking-wider">
+          <span className="truncate">Profit vs Loss Breakup</span>
+          <TrendingDown className="w-3.5 h-3.5 text-rose-600 shrink-0" />
         </div>
-
-        <div className="bg-card p-5 rounded-2xl border border-border shadow-sm">
-          <div className="flex items-center justify-between text-muted-foreground text-xs font-bold uppercase tracking-wider">
-            <span>Total Sale vs Mfg Cost</span>
-            <TrendingUp className="w-4 h-4 text-indigo-600" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-2xl font-black text-indigo-700">
-              ₹{summary.totalSale.toLocaleString()}
-            </span>
-          </div>
-          <div className="mt-2 text-xs text-slate-600 font-semibold">
-            Total Mfg Cost: <strong>₹{summary.totalMfgCost.toLocaleString()}</strong>
-          </div>
+        <div className="mt-0.5 flex items-baseline gap-1.5 min-w-0 truncate">
+          <span className="text-sm font-black text-emerald-600 leading-none">
+            +₹{summary.totalProfit.toLocaleString()}
+          </span>
+          <span className="text-slate-300 text-xs">/</span>
+          <span className="text-sm font-black text-red-600 leading-none">
+            -₹{summary.totalLoss.toLocaleString()}
+          </span>
         </div>
-
-        <div className="bg-card p-5 rounded-2xl border border-border shadow-sm">
-          <div className="flex items-center justify-between text-muted-foreground text-xs font-bold uppercase tracking-wider">
-            <span>Profit vs Loss Breakup</span>
-            <TrendingDown className="w-4 h-4 text-rose-600" />
-          </div>
-          <div className="mt-3 flex items-baseline gap-3">
-            <span className="text-xl font-black text-emerald-600">
-              +₹{summary.totalProfit.toLocaleString()}
-            </span>
-            <span className="text-slate-300">/</span>
-            <span className="text-xl font-black text-red-600">
-              -₹{summary.totalLoss.toLocaleString()}
-            </span>
-          </div>
-          <div className="mt-2 text-xs text-muted-foreground font-semibold">
-            {summary.profitCount} Profitable • {summary.lossCount} Loss Making
-          </div>
+        <div className="mt-0.5 text-[10px] text-muted-foreground font-semibold truncate">
+          {summary.profitCount} Profitable • {summary.lossCount} Loss
         </div>
+      </div>
 
+      {/* 4. Net Plant Actual P/L */}
+      <div
+        className={cn(
+          'px-2.5 py-1.5 rounded-xl border shadow-2xs flex flex-col justify-center min-w-0',
+          summary.netOverall >= 0
+            ? 'bg-gradient-to-br from-emerald-50 to-teal-50/60 border-emerald-200'
+            : 'bg-gradient-to-br from-red-50 to-rose-50/60 border-red-200'
+        )}
+      >
+        <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase tracking-wider">
+          <span className={cn('truncate', summary.netOverall >= 0 ? 'text-emerald-900' : 'text-red-900')}>
+            Net Plant Actual P/L
+          </span>
+          <Sparkles
+            className={cn('w-3.5 h-3.5 shrink-0', summary.netOverall >= 0 ? 'text-emerald-600' : 'text-red-600')}
+          />
+        </div>
+        <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
+          <span
+            className={cn(
+              'text-lg font-black leading-none truncate',
+              summary.netOverall >= 0 ? 'text-emerald-700' : 'text-red-700'
+            )}
+          >
+            {summary.netOverall >= 0 ? '+' : '-'}₹{Math.abs(summary.netOverall).toLocaleString()}
+          </span>
+        </div>
         <div
           className={cn(
-            'p-5 rounded-2xl border shadow-sm',
-            summary.netOverall >= 0
-              ? 'bg-gradient-to-br from-emerald-50 to-teal-50/50 border-emerald-200'
-              : 'bg-gradient-to-br from-red-50 to-rose-50/50 border-red-200'
+            'mt-0.5 text-[10px] font-bold truncate',
+            summary.netOverall >= 0 ? 'text-emerald-800' : 'text-red-800'
           )}
         >
-          <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider">
-            <span className={summary.netOverall >= 0 ? 'text-emerald-900' : 'text-red-900'}>
-              Net Plant Actual P/L
-            </span>
-            <Sparkles
-              className={cn('w-4 h-4', summary.netOverall >= 0 ? 'text-emerald-600' : 'text-red-600')}
-            />
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span
-              className={cn(
-                'text-3xl font-black',
-                summary.netOverall >= 0 ? 'text-emerald-700' : 'text-red-700'
-              )}
-            >
-              {summary.netOverall >= 0 ? '+' : '-'}₹{Math.abs(summary.netOverall).toLocaleString()}
-            </span>
-          </div>
-          <div
-            className={cn(
-              'mt-2 text-xs font-bold',
-              summary.netOverall >= 0 ? 'text-emerald-800' : 'text-red-800'
-            )}
-          >
-            {summary.netOverall >= 0
-              ? '🟢 Net Profitable Across Completed Jobs'
-              : '🔴 Net Loss Across Completed Jobs'}
-          </div>
+          {summary.netOverall >= 0
+            ? '🟢 Net Profitable Jobs'
+            : '🔴 Net Loss Across Jobs'}
         </div>
       </div>
-      )}
+    </div>
+  );
 
-      {/* Month / Date Range + Filter and Search Bar */}
-      <div className="bg-card p-4 rounded-xl border border-border shadow-sm space-y-3">
-        {/* Row 1: Month Selector, Quick Presets & Custom Date Range */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border/70">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-secondary/50 border border-border rounded-xl px-2.5 py-1.5">
+  return (
+    <div className="h-full flex flex-col space-y-2.5 overflow-hidden">
+      {/* Portal 4 Executive KPI Boxes into Top Header Bar on Full Costing tab */}
+      {activeTab === 'FULL_COSTING' &&
+        (outletContext?.headerSlotEl
+          ? createPortal(topBarKpiBoxes, outletContext.headerSlotEl)
+          : topBarKpiBoxes)}
+
+      {/* Compact Control Strip: Mode Tabs + Date Range + Actions + Search & Filters */}
+      <div className="bg-card p-2.5 rounded-xl border border-border shadow-2xs space-y-2 shrink-0">
+        {/* Row 1: Report Mode Switcher + Month/Date Range + Refresh/Export */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
+          {/* Full Job Costing P/L & Paper P/L Report Buttons */}
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-secondary/70 border border-border gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab('FULL_COSTING')}
+              className={cn(
+                'px-2.5 py-1 rounded-md text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
+                activeTab === 'FULL_COSTING'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Full Job Costing (P/L)</span>
+              <span
+                className={cn(
+                  'px-1.5 py-0.2 rounded-full text-[10px] font-black',
+                  activeTab === 'FULL_COSTING' ? 'bg-white/20 text-white' : 'bg-background text-foreground'
+                )}
+              >
+                {periodCounts.total}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('PAPER_PL')}
+              className={cn(
+                'px-2.5 py-1 rounded-md text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
+                activeTab === 'PAPER_PL'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-emerald-800 hover:bg-emerald-500/10'
+              )}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Paper P/L Report</span>
+              <span
+                className={cn(
+                  'px-1.5 py-0.2 rounded-full text-[10px] font-black',
+                  activeTab === 'PAPER_PL' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+                )}
+              >
+                {periodDprCount} DPR
+              </span>
+            </button>
+          </div>
+
+          {/* Month Selector, Quick Presets & Custom Date Range */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1 bg-secondary/50 border border-border rounded-lg px-2 py-1">
               <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-              <span className="text-[11px] font-bold text-muted-foreground">Month:</span>
               <input
                 type="month"
                 min={CUTOFF_MONTH}
@@ -736,91 +688,106 @@ export default function JobCosting() {
               />
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleSetThisMonth}
-                className={cn(
-                  'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border',
-                  !isAllPeriod && selectedMonth === currentYearMonth
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                    : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
-                )}
-              >
-                This Month
-              </button>
-              <button
-                type="button"
-                onClick={handleSetLastMonth}
-                className={cn(
-                  'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border',
-                  !isAllPeriod && selectedMonth === getLastYearMonth() && selectedMonth !== currentYearMonth
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                    : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
-                )}
-              >
-                Last Month
-              </button>
-              <button
-                type="button"
-                onClick={handleSetAllPeriod}
-                className={cn(
-                  'px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer border',
-                  isAllPeriod
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                    : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
-                )}
-              >
-                All (Nov 2026+)
-              </button>
-            </div>
-          </div>
+            <button
+              type="button"
+              onClick={handleSetThisMonth}
+              className={cn(
+                'px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border',
+                !isAllPeriod && selectedMonth === currentYearMonth
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                  : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
+              )}
+            >
+              This Month
+            </button>
+            <button
+              type="button"
+              onClick={handleSetLastMonth}
+              className={cn(
+                'px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border',
+                !isAllPeriod && selectedMonth === getLastYearMonth() && selectedMonth !== currentYearMonth
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                  : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
+              )}
+            >
+              Last Month
+            </button>
+            <button
+              type="button"
+              onClick={handleSetAllPeriod}
+              className={cn(
+                'px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border',
+                isAllPeriod
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                  : 'bg-secondary/70 text-muted-foreground border-border hover:text-foreground'
+              )}
+            >
+              All (Nov 2026+)
+            </button>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-secondary/50 border border-border rounded-xl px-2.5 py-1.5">
-              <span className="text-[11px] font-bold text-muted-foreground">From:</span>
+            <div className="flex items-center gap-1 bg-secondary/50 border border-border rounded-lg px-2 py-1">
+              <span className="text-[10px] font-bold text-muted-foreground">From:</span>
               <input
                 type="date"
                 min={CUTOFF_DATE}
                 value={fromDate}
                 onChange={(e) => handleFromDateChange(e.target.value)}
-                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+                className="bg-transparent text-[11px] font-bold text-foreground focus:outline-none cursor-pointer"
               />
             </div>
-            <div className="flex items-center gap-1.5 bg-secondary/50 border border-border rounded-xl px-2.5 py-1.5">
-              <span className="text-[11px] font-bold text-muted-foreground">To:</span>
+            <div className="flex items-center gap-1 bg-secondary/50 border border-border rounded-lg px-2 py-1">
+              <span className="text-[10px] font-bold text-muted-foreground">To:</span>
               <input
                 type="date"
                 min={fromDate || CUTOFF_DATE}
                 value={toDate}
                 onChange={(e) => handleToDateChange(e.target.value)}
-                className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+                className="bg-transparent text-[11px] font-bold text-foreground focus:outline-none cursor-pointer"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => refetchJobCards()}
+              className="flex items-center gap-1 px-2.5 py-1 bg-secondary text-secondary-foreground hover:bg-secondary/80 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer"
+              title="Refresh Data"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold shadow-2xs transition-all cursor-pointer"
+              title="Export Full Costing Excel"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export</span>
+            </button>
           </div>
         </div>
 
         {/* Row 2: Search + Status Filter Pills + Profit/Loss Ranking Filter */}
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2">
           <div className="relative w-full lg:w-72">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search Job No, Customer, Job Name..."
-              className="w-full pl-9 pr-4 py-2 bg-secondary/50 border border-border rounded-xl text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full pl-8 pr-3 py-1 bg-secondary/50 border border-border rounded-lg text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
-          {activeTab === 'FULL_COSTING' && (
-          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {activeTab === 'FULL_COSTING' ? (
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 onClick={() => handleFilterButtonClick('ALL')}
                 className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
                   filterType === 'ALL'
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'bg-secondary text-muted-foreground hover:text-foreground'
@@ -833,7 +800,7 @@ export default function JobCosting() {
                 type="button"
                 onClick={() => handleFilterButtonClick('PROFIT')}
                 className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
                   filterType === 'PROFIT'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'bg-secondary text-muted-foreground hover:text-foreground'
@@ -846,7 +813,7 @@ export default function JobCosting() {
                 type="button"
                 onClick={() => handleFilterButtonClick('LOSS')}
                 className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
                   filterType === 'LOSS'
                     ? 'bg-red-600 text-white shadow-sm'
                     : 'bg-secondary text-muted-foreground hover:text-foreground'
@@ -859,7 +826,7 @@ export default function JobCosting() {
                 type="button"
                 onClick={() => handleFilterButtonClick('PENDING')}
                 className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                  'px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
                   filterType === 'PENDING'
                     ? 'bg-amber-600 text-white shadow-sm'
                     : 'bg-secondary text-muted-foreground hover:text-foreground'
@@ -869,7 +836,7 @@ export default function JobCosting() {
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 bg-secondary/60 border border-border rounded-xl px-2.5 py-1.5">
+            <div className="flex items-center gap-1.5 bg-secondary/60 border border-border rounded-lg px-2 py-1">
               <ArrowUpDown className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <select
                 value={sortOrder}
@@ -885,35 +852,42 @@ export default function JobCosting() {
               </select>
             </div>
           </div>
+          ) : (
+            <span className="text-[11px] font-semibold text-muted-foreground">
+              Pure Paper Variance: Allocated Value vs Actual DPR Value (DPR-filled jobs only, Highest Loss → Highest Profit)
+            </span>
           )}
         </div>
       </div>
 
       {/* Paper P/L Report Tab OR Main Full Costing Table */}
       {activeTab === 'PAPER_PL' ? (
-        <PaperPLReportTab
-          periodRows={periodRows}
-          periodLabel={periodLabel}
-          loading={loadingJobCards}
-          onSelectJob={(row) => setSelectedCosting(row)}
-          onViewJobCard={(jobCardId) => {
-            const rawJc = jobCards.find((jc: any) => jc.id === jobCardId);
-            if (rawJc) setViewingJobCard(rawJc);
-          }}
-        />
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <PaperPLReportTab
+            periodRows={periodRows}
+            periodLabel={periodLabel}
+            loading={loadingJobCards}
+            headerSlotEl={outletContext?.headerSlotEl}
+            onSelectJob={(row) => setSelectedCosting(row)}
+            onViewJobCard={(jobCardId) => {
+              const rawJc = jobCards.find((jc: any) => jc.id === jobCardId);
+              if (rawJc) setViewingJobCard(rawJc);
+            }}
+          />
+        </div>
       ) : (
-      <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="flex-1 bg-card rounded-xl border border-border shadow-sm overflow-hidden flex flex-col min-h-0">
+        <div className="flex-1 overflow-auto">
           <table className="w-full text-xs text-left border-collapse">
-            <thead>
-              <tr className="bg-secondary/60 border-b border-border text-muted-foreground font-black uppercase tracking-wider text-[11px]">
-                <th className="py-3.5 px-4 w-40">1. Job Card No</th>
-                <th className="py-3.5 px-4 w-28">2. Date</th>
-                <th className="py-3.5 px-4 min-w-[240px]">3. Job Name (Click for Details)</th>
-                <th className="py-3.5 px-4 text-right w-32">4. Box Qty</th>
-                <th className="py-3.5 px-4 text-right w-36">5. Sale Value</th>
-                <th className="py-3.5 px-4 text-right w-40">6. Mfg Cost</th>
-                <th className="py-3.5 px-4 text-center w-48">7. Actual P/L</th>
+            <thead className="sticky top-0 z-10 bg-secondary/95 backdrop-blur-sm">
+              <tr className="border-b border-border text-muted-foreground font-black uppercase tracking-wider text-[11px]">
+                <th className="py-3 px-4 w-40">1. Job Card No</th>
+                <th className="py-3 px-4 w-28">2. Date</th>
+                <th className="py-3 px-4 min-w-[240px]">3. Job Name (Click for Details)</th>
+                <th className="py-3 px-4 text-right w-32">4. Box Qty</th>
+                <th className="py-3 px-4 text-right w-36">5. Sale Value</th>
+                <th className="py-3 px-4 text-right w-40">6. Mfg Cost</th>
+                <th className="py-3 px-4 text-center w-48">7. Actual P/L</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">

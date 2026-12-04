@@ -27,8 +27,6 @@ export async function downloadJobCardPDF({
   const originalMaxWidth = element.style.maxWidth;
   const originalMinHeight = element.style.minHeight;
 
-  const originalZoom = element.style.getPropertyValue('--jc-print-zoom');
-
   // Defensive style guard so html2canvas FontMetrics 1x1 GIF stays inline (not Tailwind Preflight block)
   const baselineFixStyle = document.createElement('style');
   baselineFixStyle.setAttribute('data-html2canvas-baseline-fix', 'true');
@@ -42,11 +40,10 @@ export async function downloadJobCardPDF({
   document.head.appendChild(baselineFixStyle);
 
   try {
-    // Lock explicit A4-proportioned width and clear CSS zoom so html2canvas captures 1:1 clean A4 bitmap
+    // Lock explicit A4-proportioned width so html2canvas captures 1:1 clean A4 bitmap
     element.style.width = '794px';
     element.style.maxWidth = '794px';
     element.style.minHeight = '1065px';
-    element.style.setProperty('--jc-print-zoom', '1');
 
     // Wait for fonts and layout flush before html2canvas measures font metrics
     if (document.fonts && document.fonts.ready) {
@@ -113,10 +110,5 @@ export async function downloadJobCardPDF({
     element.style.width = originalWidth;
     element.style.maxWidth = originalMaxWidth;
     element.style.minHeight = originalMinHeight;
-    if (originalZoom) {
-      element.style.setProperty('--jc-print-zoom', originalZoom);
-    } else {
-      element.style.removeProperty('--jc-print-zoom');
-    }
   }
 }

@@ -1,38 +1,7 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React from 'react';
 import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption, hdpeMtrToKg } from '../../lib/corrugationUtils';
 
 export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useLayoutEffect(() => {
-    const computePrintZoom = () => {
-      const el = containerRef.current;
-      if (!el) return;
-      const prevMinHeight = el.style.minHeight;
-      el.style.minHeight = '0px';
-      el.style.setProperty('--jc-print-zoom', '1');
-
-      const width = el.clientWidth || 756;
-      const naturalHeight = el.scrollHeight;
-      // 200mm x 287mm usable A4 area (5mm margins) -> cap strictly at 1.37 (~274mm at 200mm width) so Page 2 never triggers
-      const maxFitHeight = width * 1.37;
-      const zoom = naturalHeight > maxFitHeight
-        ? Math.max(0.62, Math.floor((maxFitHeight / naturalHeight) * 1000) / 1000)
-        : 1;
-
-      el.style.minHeight = prevMinHeight;
-      el.style.setProperty('--jc-print-zoom', String(zoom));
-    };
-
-    computePrintZoom();
-    window.addEventListener('beforeprint', computePrintZoom);
-    window.addEventListener('resize', computePrintZoom);
-    return () => {
-      window.removeEventListener('beforeprint', computePrintZoom);
-      window.removeEventListener('resize', computePrintZoom);
-    };
-  }, [jobCard]);
-
   if (!jobCard) return null;
   const product = jobCard.productSnapshot;
   const roundWeight = (w: any) => Math.round(Number(w) || 0);
@@ -108,14 +77,18 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
   }
   const hasRemarks = remarkList.length > 0;
 
-  // Dense vs Standard content detection
-  const isDense = layerCount >= 6 || (layerCount >= 5 && (hasAltDeckle || hasMillOrder)) || (hasAltDeckle && hasMillOrder) || (hasRemarks && (hasAltDeckle || hasMillOrder));
+  // Dense vs Ultra-Dense content detection (accounts for extra reel rows too, e.g. 4 reels on one layer)
+  const totalAllocRows = layers.reduce(
+    (sum: number, l: any) => sum + (Array.isArray(l?.allocatedReels) && l.allocatedReels.length > 0 ? l.allocatedReels.length : 1),
+    0
+  );
+  const isExtraDense = totalAllocRows >= 10 || layerCount >= 6 || (totalAllocRows >= 8 && (hasAltDeckle || hasMillOrder));
+  const isDense = isExtraDense || (layerCount >= 5 && (hasAltDeckle || hasMillOrder)) || (hasAltDeckle && hasMillOrder) || (hasRemarks && (hasAltDeckle || hasMillOrder));
 
   return (
     <div 
-      ref={containerRef}
       id="job-card-print-area" 
-      className="print-view-container w-full max-w-[200mm] sm:w-[200mm] min-h-[272mm] flex flex-col mx-auto bg-white text-black p-2 sm:p-2.5 font-sans leading-tight box-border relative print:w-full print:max-w-full print:p-0 print:m-0"
+      className="print-view-container w-full max-w-[200mm] sm:w-[200mm] flex flex-col mx-auto bg-white text-black p-2 sm:p-2.5 font-sans leading-tight box-border relative print:w-full print:max-w-full print:min-h-0 print:p-0 print:m-0"
     >
       <style dangerouslySetInnerHTML={{ __html: `
         @media print {
@@ -130,23 +103,17 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
             print-color-adjust: exact !important;
           }
           #job-card-print-area {
-            position: relative !important;
-            left: auto !important;
-            top: auto !important;
-            width: calc(100% / var(--jc-print-zoom, 1)) !important;
-            max-width: none !important;
-            min-height: calc(272mm / var(--jc-print-zoom, 1)) !important;
+            position: static !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            min-height: 0 !important;
             height: auto !important;
-            zoom: var(--jc-print-zoom, 1);
             padding: 0 !important;
             margin: 0 !important;
             box-sizing: border-box !important;
             box-shadow: none !important;
             border: none !important;
             overflow: visible !important;
-            page-break-after: avoid !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
           }
         }
       `}} />
@@ -566,9 +533,11 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
               <tr
                 key={i}
                 className={
-                  isDense
+                  isExtraDense
+                    ? 'h-5'
+                    : isDense
                     ? 'h-6'
-                    : layerCount <= 3 && !hasAltDeckle && !hasMillOrder
+                    : totalAllocRows <= 4 && !hasAltDeckle && !hasMillOrder
                     ? 'h-8'
                     : 'h-7'
                 }
@@ -584,7 +553,7 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
       </div>
 
       {/* INSTRUCTIONS / REMARKS */}
-      <div className={`mb-1.5 px-2 py-1.5 border border-black shrink-0 ${isDense ? 'min-h-[28px]' : 'flex-1 min-h-[36px] max-h-[80px]'}`}>
+      <div className={`mb-1.5 px-2 py-1.5 border border-black shrink-0 ${isExtraDense ? 'min-h-[22px]' : isDense ? 'min-h-[28px]' : 'min-h-[36px]'}`}>
         <h3 className="font-bold text-[9.5px] leading-snug mb-1">Remarks / Special Instructions:</h3>
         {hasRemarks && (
           <div className="text-[8.5px] whitespace-pre-wrap space-y-0.5 leading-snug">
@@ -595,8 +564,8 @@ export default function PrintableJobCard({ jobCard }: { jobCard: any }) {
         )}
       </div>
 
-      {/* PREPARED / CHECKED / PRODUCTION HEAD - ANCHORED TO BOTTOM OF A4 */}
-      <div className="grid grid-cols-3 gap-6 text-center text-gray-800 font-bold uppercase text-[9.5px] break-inside-avoid mt-auto pt-3 shrink-0">
+      {/* PREPARED / CHECKED / PRODUCTION HEAD */}
+      <div className={`grid grid-cols-3 gap-6 text-center text-gray-800 font-bold uppercase text-[9.5px] break-inside-avoid shrink-0 ${isExtraDense ? 'mt-2 pt-1' : isDense ? 'mt-3 pt-2' : 'mt-5 pt-3'}`}>
         <div className="border-t border-black pt-1">
           Prepared By<br />
           <span className="font-normal text-[10px] uppercase">MR. SHUBHAM CHAUHAN</span>
