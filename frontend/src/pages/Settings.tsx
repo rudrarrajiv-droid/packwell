@@ -25,6 +25,9 @@ import { downloadCompleteMonthlyBackup, formatMonthTitle } from '../lib/monthlyB
 import * as xlsx from 'xlsx';
 import CashLedgerAdminSettings from './CashLedgerAdminSettings';
 import { useAdminControls } from '../hooks/useAdminControls';
+import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
+import { SalaryVaultPinGate, ConfidentialSalaryVaultManager } from './salary/ConfidentialSalaryVault';
+import { Lock } from 'lucide-react';
 
 type BackupTarget = 'products' | 'reels';
 
@@ -44,6 +47,8 @@ export default function Settings() {
   
   const [activeSessions, setActiveSessions] = useState<UserSession[]>([]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
+  const [isSalaryVaultOpen, setIsSalaryVaultOpen] = useState(false);
+  const [unlockedSalaryVault, setUnlockedSalaryVault] = useState<any>(null);
 
   // Monthly Master Backup state
   const [backupMonth, setBackupMonth] = useState<string>(() => {
@@ -727,6 +732,57 @@ export default function Settings() {
                 </button>
               </div>
             </div>
+          </section>
+        )}
+
+        {/* Owner-Only Confidential Controls (RAJIV PAL only, PIN protected) */}
+        {isOwnerSalaryAdmin(user) && (
+          <section className="bg-card border border-border shadow-sm rounded-xl overflow-hidden mt-6">
+            <div className="p-5 border-b border-border flex items-center justify-between bg-muted/20">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-indigo-500/10 text-indigo-600">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-foreground">Owner Vault</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Restricted PIN-protected workspace (Owner account only).
+                  </p>
+                </div>
+              </div>
+              {!isSalaryVaultOpen && !unlockedSalaryVault && (
+                <button
+                  type="button"
+                  onClick={() => setIsSalaryVaultOpen(true)}
+                  className="px-3.5 py-2 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Unlock Vault
+                </button>
+              )}
+            </div>
+
+            {unlockedSalaryVault ? (
+              <div className="p-5">
+                <ConfidentialSalaryVaultManager
+                  initialVault={unlockedSalaryVault}
+                  onLock={() => {
+                    setUnlockedSalaryVault(null);
+                    setIsSalaryVaultOpen(false);
+                  }}
+                />
+              </div>
+            ) : isSalaryVaultOpen ? (
+              <div className="p-5">
+                <SalaryVaultPinGate
+                  onUnlocked={(vaultData) => {
+                    setUnlockedSalaryVault(vaultData);
+                    setIsSalaryVaultOpen(false);
+                  }}
+                  onCancel={() => setIsSalaryVaultOpen(false)}
+                />
+              </div>
+            ) : null}
           </section>
         )}
 

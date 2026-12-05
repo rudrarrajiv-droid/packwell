@@ -24,6 +24,11 @@ import RMPurchaseDetailsModal, { isRMAuditTransaction } from './rm/RMPurchaseDet
 import { getMonthlyExpenseAggregates, getExpenseCategories, getCashClosingBalanceForMonth, getCashLedgerEntries } from '../lib/supabase/cashLedgerService';
 import { getEmployees } from '../lib/supabase/employeeService';
 import {
+  isOwnerSalaryAdmin,
+  getSalaryVaultPayload,
+  applyActualSalaryRevisionsToAttendance,
+} from '../lib/supabase/salaryRevisionService';
+import {
   DEFAULT_EXPENSE_CATEGORIES,
   getSafeMonthBounds,
   isDateInTargetMonth,
@@ -128,6 +133,16 @@ export default function MR() {
     queryFn: () => getEmployees(false),
   });
 
+  const { data: salaryVault } = useQuery({
+    queryKey: ['salaryVaultPayload'],
+    queryFn: () => getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
+  });
+
+  const actualMonthAttendance = useMemo(
+    () => applyActualSalaryRevisionsToAttendance(monthAttendance, employees, salaryVault),
+    [monthAttendance, employees, salaryVault]
+  );
+
   // Query Cash Ledger detailed entries for active month Annexure
   const { data: rawCashLedgerEntries = [] } = useQuery({
     queryKey: ['cashLedgerMonthlyEntries', currentMonth],
@@ -190,17 +205,17 @@ export default function MR() {
     return Array.from(invoiceMap.values()).reduce((sum, val) => sum + val, 0);
   }, [fgTransactions, currentMonth]);
 
-  // 2. AUTO-CALCULATE SALARY & WAGES DIRECTLY FROM SALARY ATTENDANCE RECORDS
+  // 2. AUTO-CALCULATE SALARY & WAGES DIRECTLY FROM SALARY ATTENDANCE RECORDS (WITH APPLICABLE SALARY REVISIONS)
   const autoSalaryWages = useMemo(() => {
     return Math.round(
-      (monthAttendance || []).reduce((sum, r) => {
+      (actualMonthAttendance || []).reduce((sum, r) => {
         const daysAmt = Number(r.perDayAmount) || 0;
         const otAmt = Number(r.otAmount) || 0;
         const refAmt = Number(r.refreshment) || 0;
         return sum + daysAmt + otAmt + refAmt;
       }, 0)
     );
-  }, [monthAttendance]);
+  }, [actualMonthAttendance]);
 
   // 3. AUTO-CALCULATE CONSUMABLE GOODS & LPG DIRECTLY FROM RAW MATERIAL OUTWARD VALUES
   const { autoConsumableGoods, autoLpgCylinder, consumableBreakdownItems, lpgBreakdownItems } = useMemo(() => {
@@ -796,7 +811,8 @@ export default function MR() {
       if (emp.id) empMap.set(emp.id, emp);
     });
 
-    const breakdown = (monthAttendance || []).map(r => {
+    const sourceAttendance = isOwnerSalaryAdmin(user) ? actualMonthAttendance : monthAttendance;
+    const breakdown = (sourceAttendance || []).map(r => {
       const emp = empMap.get(r.employeeId);
       const daysAmt = Number(r.perDayAmount) || 0;
       const otAmt = Number(r.otAmount) || 0;
@@ -822,7 +838,7 @@ export default function MR() {
     });
 
     return breakdown.sort((a, b) => a.employeeName.localeCompare(b.employeeName));
-  }, [monthAttendance, employees]);
+  }, [monthAttendance, actualMonthAttendance, employees, user]);
 
   const freightBreakdown = useMemo(() => {
     const outwards = fgTransactions.filter(t => t.type === 'OUT' && (t.invoiceNo || t.freight || t.holding));

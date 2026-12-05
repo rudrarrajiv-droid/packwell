@@ -8,6 +8,7 @@ import { getEmployees, type Employee } from '../../lib/supabase/employeeService'
 import { 
   getAttendanceByDate, saveDailyAttendance, moveDailyAttendance, type AttendanceRecord 
 } from '../../lib/supabase/attendanceService';
+import { getPublicBasicSalaryForDate } from '../../lib/supabase/salaryRevisionService';
 
 interface DailyAttendanceFormState {
   present: number;
@@ -222,9 +223,11 @@ export default function DailyEntryTab() {
     att: { present?: number; otHours?: any; refreshment?: any },
     customDate?: string
   ) => {
-    const dateObj = new Date(customDate || loadedDate || pendingDate);
+    const effectiveDate = customDate || loadedDate || pendingDate;
+    const dateObj = new Date(effectiveDate);
     const daysInMonth = new Date(dateObj.getFullYear(), dateObj.getMonth() + 1, 0).getDate();
-    const perDayRate = emp.basicSalary / daysInMonth;
+    const activeBasic = getPublicBasicSalaryForDate(emp, effectiveDate);
+    const perDayRate = activeBasic / daysInMonth;
     const presentVal = Number(att?.present) || 0;
     const perDayAmount = perDayRate * presentVal;
     const perHourRate = perDayRate / 8;
@@ -567,6 +570,7 @@ export default function DailyEntryTab() {
               ) : (
                 filteredEmployees.map((emp) => {
                   const att = attendance[emp.id!] || { present: 0, otHours: 0, refreshment: 0 };
+                  const displayBasic = getPublicBasicSalaryForDate(emp, loadedDate || pendingDate);
                   const { perDayAmount, otAmount } = calculateAmounts(emp, att);
                   const refVal = Number(att.refreshment) || 0;
                   const totalEst = Math.round(perDayAmount + otAmount + refVal);
@@ -588,7 +592,7 @@ export default function DailyEntryTab() {
                         </div>
                       </td>
                       <td className="px-3 py-2 text-muted-foreground">{emp.designation}</td>
-                      <td className="px-3 py-2 font-medium">₹ {emp.basicSalary?.toLocaleString() ?? 0}</td>
+                      <td className="px-3 py-2 font-medium">₹ {displayBasic?.toLocaleString() ?? 0}</td>
                       
                       {/* Attendance Radio Pills */}
                       <td className="px-3 py-2">

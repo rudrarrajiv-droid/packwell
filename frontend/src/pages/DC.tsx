@@ -7,6 +7,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { getOutwardReelTransactionsByMonth, getReelsByIds } from '../lib/supabase/reelService';
 import { getDCRecordsByMonth, saveDCRecord, type DCRecord } from '../lib/supabase/dcRecordService';
 import { getAttendanceByMonth } from '../lib/supabase/attendanceService';
+import { getEmployees } from '../lib/supabase/employeeService';
+import { getSalaryVaultPayload, applyActualSalaryRevisionsToAttendance } from '../lib/supabase/salaryRevisionService';
 
 interface DCDailyRow {
   date: string;
@@ -43,12 +45,20 @@ export default function DC() {
   const fetchData = async () => {
     setIsLoading(true);
     try {
-      const [transactions, allReels, dcRecords, attendance] = await Promise.all([
+      const [transactions, allReels, dcRecords, rawAttendance, employees, salaryVault] = await Promise.all([
         getOutwardReelTransactionsByMonth(selectedMonth),
         getReelsByIds([]), // Fetches all active reels
         getDCRecordsByMonth(selectedMonth),
-        getAttendanceByMonth(selectedMonth)
+        getAttendanceByMonth(selectedMonth),
+        getEmployees(false),
+        getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
       ]);
+
+      const attendance = applyActualSalaryRevisionsToAttendance(
+        rawAttendance,
+        employees,
+        salaryVault
+      );
 
       setDcRecordsMap(dcRecords);
 

@@ -4,6 +4,8 @@ import { getReels, getReelTransactions } from './supabase/reelService';
 import { getFinishGoodTransactions } from './supabase/finishGoodService';
 import { getRawMaterials, getRawMaterialTransactions } from './supabase/rmService';
 import { getAttendanceByMonth, type AttendanceRecord } from './supabase/attendanceService';
+import { getEmployees } from './supabase/employeeService';
+import { getSalaryVaultPayload, applyActualSalaryRevisionsToAttendance } from './supabase/salaryRevisionService';
 import { getMonthlyReports } from './supabase/mrService';
 import { getMonthlyExpenseAggregates, getExpenseCategories } from './supabase/cashLedgerService';
 import type { MonthlyReport } from './types/models';
@@ -495,7 +497,7 @@ export const fetchMultiMonthConversionMetrics = async (
   const uniqueMonths = Array.from(new Set(months.filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m))));
   if (uniqueMonths.length === 0) return {};
 
-  const [reels, reelTxns, fgTransactions, rmList, rmTransactions, dbCategories, reports, ...perMonthResults] =
+  const [reels, reelTxns, fgTransactions, rmList, rmTransactions, dbCategories, reports, employees, salaryVault, ...perMonthResults] =
     await Promise.all([
       getReels(),
       getReelTransactions(),
@@ -504,6 +506,8 @@ export const fetchMultiMonthConversionMetrics = async (
       getRawMaterialTransactions(),
       getExpenseCategories(),
       getMonthlyReports(),
+      getEmployees(false),
+      getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
       ...uniqueMonths.map(async (m) => {
         const [attendance, cashAggregates] = await Promise.all([
           getAttendanceByMonth(m),
@@ -517,12 +521,17 @@ export const fetchMultiMonthConversionMetrics = async (
 
   perMonthResults.forEach(({ month, attendance, cashAggregates }) => {
     const report = reports.find((r) => r.month === month) || null;
+    const actualAttendance = applyActualSalaryRevisionsToAttendance(
+      attendance,
+      employees,
+      salaryVault
+    );
     result[month] = computeMonthlyConversionMetrics({
       month,
       reels,
       reelTxns,
       fgTransactions,
-      monthAttendance: attendance,
+      monthAttendance: actualAttendance,
       rmList,
       rmTransactions,
       cashLedgerExpenseTotals: cashAggregates,

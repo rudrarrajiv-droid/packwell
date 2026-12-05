@@ -1,8 +1,17 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Calendar, FileDown, Loader2, Printer, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Calendar, FileDown, Loader2, Printer, CheckCircle2, Lock, Unlock, SlidersHorizontal, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getEmployees, type Employee } from '../../lib/supabase/employeeService';
 import { getAttendanceByDateRange, type AttendanceRecord } from '../../lib/supabase/attendanceService';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  isOwnerSalaryAdmin,
+  getActualBasicSalaryForDate,
+  calculateDailyAmountsForSalary,
+  getTodayIso,
+  type SalaryVaultPayload,
+} from '../../lib/supabase/salaryRevisionService';
+import { SalaryVaultPinGate, ConfidentialSalaryVaultManager } from './ConfidentialSalaryVault';
 
 interface EditableRowData {
   wagesAmount?: number;
@@ -16,6 +25,9 @@ interface EditableRowData {
 }
 
 export default function SalarySheetTab() {
+  const { user } = useAuth();
+  const isOwnerUser = isOwnerSalaryAdmin(user);
+
   const getCurrentMonthRange = () => {
     const now = new Date();
     const y = now.getFullYear();
@@ -37,6 +49,12 @@ export default function SalarySheetTab() {
   
   // State for editable inputs
   const [editableData, setEditableData] = useState<Record<string, EditableRowData>>({});
+
+  // Owner-only PIN-protected actual salary calculation view (kept strictly in memory)
+  const [ownerVault, setOwnerVault] = useState<SalaryVaultPayload | null>(null);
+  const [isOwnerCalcActive, setIsOwnerCalcActive] = useState(false);
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [showManageVaultModal, setShowManageVaultModal] = useState(false);
 
 
 
@@ -110,8 +128,41 @@ export default function SalarySheetTab() {
         return;
       }
 
-      const totalDaysAmount = Math.round(empRecords.reduce((sum, r) => sum + r.perDayAmount, 0));
-      const totalOTAmount = Math.round(empRecords.reduce((sum, r) => sum + r.otAmount, 0));
+      let totalDaysAmount = Math.round(empRecords.reduce((sum, r) => sum + r.perDayAmount, 0));
+      let totalOTAmount = Math.round(empRecords.reduce((sum, r) => sum + r.otAmount, 0));
+      let effectiveBasicSalary = emp.basicSalary;
+      const publicDaysAmount = totalDaysAmount;
+      const publicOTAmount = totalOTAmount;
+
+      if (isOwnerUser && isOwnerCalcActive && ownerVault) {
+        const vaultEntry = emp.id ? ownerVault.employees[emp.id] : undefined;
+        if (vaultEntry && vaultEntry.revisions.length > 0) {
+          let actualDaysSum = 0;
+          let actualOtSum = 0;
+          for (const r of empRecords) {
+            const actualBasicOnDate = getActualBasicSalaryForDate(
+              emp,
+              ownerVault.employees,
+              r.date
+            );
+            const { perDayAmount, otAmount } = calculateDailyAmountsForSalary(
+              actualBasicOnDate,
+              r.date,
+              r.present,
+              r.otHours
+            );
+            actualDaysSum += perDayAmount;
+            actualOtSum += otAmount;
+          }
+          totalDaysAmount = Math.round(actualDaysSum);
+          totalOTAmount = Math.round(actualOtSum);
+          effectiveBasicSalary = getActualBasicSalaryForDate(
+            emp,
+            ownerVault.employees,
+            toDate || getTodayIso()
+          );
+        }
+      }
       
       let presentWorkingDays = 0;
       empRecords.forEach(r => {
@@ -130,6 +181,9 @@ export default function SalarySheetTab() {
 
       data.push({
         ...emp,
+        basicSalary: effectiveBasicSalary,
+        publicBasicSalary: emp.basicSalary,
+        hiddenIncrementDiff: (totalDaysAmount + totalOTAmount) - (publicDaysAmount + publicOTAmount),
         totalPresent,
         totalOTHours,
         totalDaysAmount,
@@ -140,7 +194,7 @@ export default function SalarySheetTab() {
     });
 
     return data;
-  }, [filteredEmployees, records, fromDate, toDate]);
+  }, [filteredEmployees, records, fromDate, toDate, isOwnerUser, isOwnerCalcActive, ownerVault]);
 
   // Handle Input Changes
   const handleInputChange = (employeeId: string, field: keyof EditableRowData, value: string) => {
@@ -323,6 +377,55 @@ export default function SalarySheetTab() {
               onChange={(e) => setToDate(e.target.value)}
             />
           </div>
+
+          {isOwnerUser && !ownerVault && (
+            <button
+              type="button"
+              onClick={() => setShowPinModal(true)}
+              title="Owner View"
+              className="p-2 rounded-lg border border-border text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+          )}
+
+          {isOwnerUser && ownerVault && (
+            <div className="flex items-center gap-1.5 border-l border-border pl-3">
+              <button
+                type="button"
+                onClick={() => setIsOwnerCalcActive((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 border transition-colors ${
+                  isOwnerCalcActive
+                    ? 'bg-emerald-600 text-white border-emerald-600'
+                    : 'bg-muted text-foreground border-border'
+                }`}
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                {isOwnerCalcActive ? 'Actual Mode ON' : 'Public Mode'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowManageVaultModal(true)}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-indigo-500/30 bg-indigo-500/10 text-indigo-700 hover:bg-indigo-500/20 flex items-center gap-1.5"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Manage Revisions
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOwnerCalcActive(false);
+                  setOwnerVault(null);
+                  setShowManageVaultModal(false);
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-white hover:bg-slate-900 flex items-center gap-1"
+                title="Lock Owner View"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Lock
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -400,7 +503,14 @@ export default function SalarySheetTab() {
                         <td className={`${tdClass} text-center font-mono font-bold text-primary`}>{row.employeeCode ?? '-'}</td>
                         <td className={`${tdClass} text-left font-medium whitespace-nowrap sticky left-0 z-10 bg-card group-hover:bg-muted/50 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] print:static print:shadow-none`}>{row.name}</td>
                         <td className={`${tdClass} text-left text-muted-foreground`}>{row.designation}</td>
-                        <td className={tdClass}>₹{row.basicSalary}</td>
+                        <td className={tdClass}>
+                          <span>₹{row.basicSalary}</span>
+                          {isOwnerUser && isOwnerCalcActive && row.publicBasicSalary !== row.basicSalary && (
+                            <span className="block text-[10px] text-amber-700 font-semibold print:hidden">
+                              (Old: ₹{row.publicBasicSalary})
+                            </span>
+                          )}
+                        </td>
                         <td className={tdClass}>{row.totalPresent}</td>
                         <td className={tdClass}>
                           {row.totalOTHours > 0 ? (
@@ -528,6 +638,55 @@ export default function SalarySheetTab() {
           </div>
         </div>
       </div>
+
+      {/* Owner PIN Unlock Modal */}
+      {isOwnerUser && showPinModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 print:hidden">
+          <div className="bg-card w-full max-w-md rounded-xl border border-border shadow-2xl p-5">
+            <SalaryVaultPinGate
+              compactTitle="Unlock Owner Salary Sheet"
+              onUnlocked={(vaultData) => {
+                setOwnerVault(vaultData);
+                setIsOwnerCalcActive(true);
+                setShowPinModal(false);
+              }}
+              onCancel={() => setShowPinModal(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Owner Confidential Increment Manager Modal */}
+      {isOwnerUser && ownerVault && showManageVaultModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 print:hidden">
+          <div className="bg-card w-full max-w-5xl max-h-[90vh] rounded-2xl border border-border shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/30">
+              <span className="text-sm font-bold text-foreground">Owner Salary Revisions</span>
+              <button
+                type="button"
+                onClick={() => setShowManageVaultModal(false)}
+                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto flex-1">
+              <ConfidentialSalaryVaultManager
+                initialVault={ownerVault}
+                onVaultUpdated={(nextVault) => {
+                  setOwnerVault(nextVault);
+                  fetchData();
+                }}
+                onLock={() => {
+                  setIsOwnerCalcActive(false);
+                  setOwnerVault(null);
+                  setShowManageVaultModal(false);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

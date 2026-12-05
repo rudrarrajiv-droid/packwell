@@ -1,5 +1,11 @@
 import { supabase } from './config';
 import { logActivity } from './activityLogService';
+import { getEffectiveSalaryForDate, getTodayIso, type SalaryRevision } from './salaryRevisionService';
+
+export interface PublicSalaryRevisionsConfig {
+  baseBasicSalary: number;
+  revisions: SalaryRevision[];
+}
 
 // Supabase-backed replacement for the Firestore `employees` collection.
 // Table: public.employees (RLS enabled, SELECT + INSERT + UPDATE only).
@@ -14,6 +20,7 @@ export interface Employee {
   contractorName?: 'Dinesh' | 'Vikas';
   designation: string;
   basicSalary: number;
+  publicSalaryRevisions?: PublicSalaryRevisionsConfig;
   isActive: boolean;
   fatherName?: string;
   address?: string;
@@ -44,27 +51,41 @@ export interface Employee {
 //   created_at / updated_at -> createdAt / updatedAt
 
 const SELECT_COLUMNS =
-  'firestore_document_id, employee_code, name, category, contractor_name, designation, basic_salary, is_active, created_by, updated_by, created_at, updated_at, father_name, address, status, left_date, rejoin_date';
+  'firestore_document_id, employee_code, name, category, contractor_name, designation, basic_salary, is_active, created_by, updated_by, created_at, updated_at, father_name, address, status, left_date, rejoin_date, raw_data';
 
-const mapRow = (row: any): Employee => ({
-  id: row.firestore_document_id,
-  employeeCode: row.employee_code ?? undefined,
-  name: row.name,
-  category: row.category,
-  contractorName: row.contractor_name ?? undefined,
-  designation: row.designation,
-  basicSalary: row.basic_salary,
-  isActive: row.is_active,
-  fatherName: row.father_name ?? row.raw_data?.father_name ?? undefined,
-  address: row.address ?? row.raw_data?.address ?? undefined,
-  status: row.status ?? (row.is_active === false ? 'LEFT' : 'ACTIVE'),
-  leftDate: row.left_date ?? row.raw_data?.left_date ?? undefined,
-  rejoinDate: row.rejoin_date ?? row.raw_data?.rejoin_date ?? undefined,
-  createdBy: row.created_by,
-  updatedBy: row.updated_by,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-});
+const mapRow = (row: any): Employee => {
+  const pubRevs: PublicSalaryRevisionsConfig | undefined =
+    row.raw_data?.publicSalaryRevisions &&
+    Array.isArray(row.raw_data.publicSalaryRevisions.revisions) &&
+    row.raw_data.publicSalaryRevisions.revisions.length > 0
+      ? row.raw_data.publicSalaryRevisions
+      : undefined;
+
+  const resolvedTodayBasic = pubRevs
+    ? getEffectiveSalaryForDate(pubRevs.baseBasicSalary, pubRevs.revisions, getTodayIso())
+    : row.basic_salary;
+
+  return {
+    id: row.firestore_document_id,
+    employeeCode: row.employee_code ?? undefined,
+    name: row.name,
+    category: row.category,
+    contractorName: row.contractor_name ?? undefined,
+    designation: row.designation,
+    basicSalary: resolvedTodayBasic,
+    publicSalaryRevisions: pubRevs,
+    isActive: row.is_active,
+    fatherName: row.father_name ?? row.raw_data?.father_name ?? undefined,
+    address: row.address ?? row.raw_data?.address ?? undefined,
+    status: row.status ?? (row.is_active === false ? 'LEFT' : 'ACTIVE'),
+    leftDate: row.left_date ?? row.raw_data?.left_date ?? undefined,
+    rejoinDate: row.rejoin_date ?? row.raw_data?.rejoin_date ?? undefined,
+    createdBy: row.created_by,
+    updatedBy: row.updated_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+};
 
 /**
  * Fetches employees sorted by employeeCode ascending.
