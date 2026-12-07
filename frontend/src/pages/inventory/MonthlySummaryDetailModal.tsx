@@ -130,10 +130,21 @@ export default function MonthlySummaryDetailModal({
     });
   }, [reelRows, search, paperTypeFilter]);
 
-  // Aggregate totals
-  const totalWeightSum = useMemo(() => {
-    return filteredRows.reduce((sum, r) => sum + r.consumedWeightOnDate, 0);
+  // Aggregate totals separated by Kg vs Mtr (HDPE)
+  const { totalKgSum, totalMtrSum } = useMemo(() => {
+    let kg = 0;
+    let mtr = 0;
+    filteredRows.forEach(r => {
+      if (r.paperType === 'HDPE') mtr += r.consumedWeightOnDate;
+      else kg += r.consumedWeightOnDate;
+    });
+    return { totalKgSum: Math.round(kg * 10) / 10, totalMtrSum: Math.round(mtr * 10) / 10 };
   }, [filteredRows]);
+  const formatDualTotal = (sign: '+' | '-') => {
+    if (totalMtrSum > 0 && totalKgSum > 0) return `${sign}${totalKgSum.toLocaleString()} Kg / ${sign}${totalMtrSum.toLocaleString()} Mtr`;
+    if (totalMtrSum > 0) return `${sign}${totalMtrSum.toLocaleString()} Mtr`;
+    return `${sign}${totalKgSum.toLocaleString()} Kg`;
+  };
 
   const availablePaperTypes = useMemo(() => {
     const types = new Set<string>();
@@ -272,8 +283,14 @@ export default function MonthlySummaryDetailModal({
             <div className={`px-4 py-2 rounded-xl border shadow-sm text-xs flex items-center gap-2 font-bold ${
               isOutward ? 'bg-red-50 text-red-800 border-red-200' : 'bg-blue-50 text-blue-800 border-blue-200'
             }`}>
-              <span>{isOutward ? 'Total Consumed Weight:' : 'Total Inward Weight:'}</span>
-              <span className="font-black text-lg">{totalWeightSum.toLocaleString()} Kg</span>
+              <span>{isOutward ? 'Total Consumed:' : 'Total Inward:'}</span>
+              <span className="font-black text-lg">
+                {totalMtrSum > 0 && totalKgSum > 0
+                  ? `${totalKgSum.toLocaleString()} Kg + ${totalMtrSum.toLocaleString()} Mtr`
+                  : totalMtrSum > 0
+                  ? `${totalMtrSum.toLocaleString()} Mtr`
+                  : `${totalKgSum.toLocaleString()} Kg`}
+              </span>
             </div>
 
             <div className="text-xs text-muted-foreground font-medium flex items-center gap-1 bg-muted/40 px-3 py-1.5 rounded-lg border border-border">
@@ -343,6 +360,7 @@ export default function MonthlySummaryDetailModal({
 
             <tbody className="divide-y divide-border">
               {filteredRows.map((row, index) => {
+                const rowUnit = row.paperType === 'HDPE' ? 'Mtr' : 'Kg';
                 return (
                   <tr 
                     key={row.reelId || index} 
@@ -379,7 +397,7 @@ export default function MonthlySummaryDetailModal({
                       {row.reelSize ? `${row.reelSize}"` : '-'}
                     </td>
                     <td className="px-4 py-3 text-center font-medium">
-                      {row.bf}
+                      {row.paperType === 'HDPE' ? '-' : row.bf}
                     </td>
                     <td className="px-4 py-3 text-center font-medium">
                       {row.gsm}
@@ -402,7 +420,7 @@ export default function MonthlySummaryDetailModal({
                         }`}
                         title="Click to view initial weight & date-wise outward details for this reel"
                       >
-                        <span>{isOutward ? `-${row.consumedWeightOnDate.toLocaleString()} Kg` : `+${row.consumedWeightOnDate.toLocaleString()} Kg`}</span>
+                        <span>{isOutward ? `-${row.consumedWeightOnDate.toLocaleString()} ${rowUnit}` : `+${row.consumedWeightOnDate.toLocaleString()} ${rowUnit}`}</span>
                         <span className="text-[10px] opacity-75">↗</span>
                       </button>
                     </td>
@@ -419,7 +437,7 @@ export default function MonthlySummaryDetailModal({
                           className="text-blue-700 bg-blue-50 hover:bg-blue-100 px-2 py-0.5 rounded border border-blue-200 text-xs transition-colors cursor-pointer"
                           title="Initial Weight - click to view history"
                         >
-                          {row.initialWeight.toLocaleString()} Kg
+                          {row.initialWeight.toLocaleString()} {rowUnit}
                         </button>
                       ) : '-'}
                     </td>
@@ -427,7 +445,7 @@ export default function MonthlySummaryDetailModal({
                     {/* Current Stock Balance */}
                     <td className="px-4 py-3 text-right font-bold">
                       <span className={row.currentBalance <= 0 ? 'text-muted-foreground line-through opacity-70' : 'text-emerald-700 font-black'}>
-                        {row.currentBalance.toLocaleString()} Kg
+                        {row.currentBalance.toLocaleString()} {rowUnit}
                       </span>
                     </td>
 
@@ -475,7 +493,7 @@ export default function MonthlySummaryDetailModal({
                   <td className={`px-4 py-3 text-right text-base font-black ${
                     isOutward ? 'bg-red-100/70 text-red-700' : 'bg-blue-100/70 text-blue-700'
                   }`}>
-                    {isOutward ? `-${totalWeightSum.toLocaleString()} Kg` : `+${totalWeightSum.toLocaleString()} Kg`}
+                    {formatDualTotal(isOutward ? '-' : '+')}
                   </td>
                   <td colSpan={3} className="px-4 py-3 text-xs text-muted-foreground font-medium">
                     {isOutward ? 'Total reel consumption for this date' : 'Total reel inward for this date'}
@@ -504,7 +522,9 @@ export default function MonthlySummaryDetailModal({
       </div>
 
       {/* ================= POPUP MODAL: INDIVIDUAL REEL OUTWARD HISTORY ================= */}
-      {selectedReelForDetails && selectedReelFullHistory && (
+      {selectedReelForDetails && selectedReelFullHistory && (() => {
+        const detailUnit = String(selectedReelFullHistory.reel?.paperType || '').toUpperCase().trim() === 'HDPE' ? 'Mtr' : 'Kg';
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-3 sm:p-6 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
           <div className="bg-card w-full max-w-4xl max-h-[90vh] rounded-2xl shadow-2xl border border-border flex flex-col overflow-hidden">
             
@@ -547,7 +567,7 @@ export default function MonthlySummaryDetailModal({
                     Initial Weight (शुरुआती वजन)
                   </span>
                   <span className="text-2xl font-black text-blue-900 dark:text-blue-100">
-                    {selectedReelFullHistory.initialWeight.toLocaleString()} Kg
+                    {selectedReelFullHistory.initialWeight.toLocaleString()} {detailUnit}
                   </span>
                   <div className="flex flex-col gap-0.5 mt-1.5 text-[11px] text-blue-700 dark:text-blue-300 font-medium">
                     <span>Inward Date: {selectedReelFullHistory.reel.inwardDate ? new Date(selectedReelFullHistory.reel.inwardDate).toLocaleDateString('en-IN') : 'N/A'}</span>
@@ -562,7 +582,7 @@ export default function MonthlySummaryDetailModal({
                     Total Consumed (कुल खपत)
                   </span>
                   <span className="text-2xl font-black text-red-900 dark:text-red-100">
-                    -{selectedReelFullHistory.totalOutwardQty.toLocaleString()} Kg
+                    -{selectedReelFullHistory.totalOutwardQty.toLocaleString()} {detailUnit}
                   </span>
                   <span className="text-[11px] text-red-600 dark:text-red-300 block mt-1">
                     Total Issues: {selectedReelFullHistory.outwardTxns.length} Times
@@ -574,7 +594,7 @@ export default function MonthlySummaryDetailModal({
                     Current Balance (वर्तमान स्टॉक)
                   </span>
                   <span className="text-2xl font-black text-emerald-900 dark:text-emerald-100">
-                    {selectedReelFullHistory.currentBalance.toLocaleString()} Kg
+                    {selectedReelFullHistory.currentBalance.toLocaleString()} {detailUnit}
                   </span>
                   <span className="text-[11px] text-emerald-600 dark:text-emerald-300 block mt-1">
                     {selectedReelFullHistory.currentBalance <= 0 ? 'Fully Consumed (NIL)' : 'Available in Godown'}
@@ -628,10 +648,10 @@ export default function MonthlySummaryDetailModal({
                             )}
                           </td>
                           <td className="px-4 py-3 text-right font-black text-red-600 text-sm bg-red-50/20">
-                            -{Number(tx.quantity).toLocaleString()} Kg
+                            -{Number(tx.quantity).toLocaleString()} {detailUnit}
                           </td>
                           <td className="px-4 py-3 text-right font-bold text-foreground">
-                            {tx.remainingBalance !== undefined && tx.remainingBalance !== null ? `${Number(tx.remainingBalance).toLocaleString()} Kg` : '-'}
+                            {tx.remainingBalance !== undefined && tx.remainingBalance !== null ? `${Number(tx.remainingBalance).toLocaleString()} ${detailUnit}` : '-'}
                           </td>
                           <td className="px-4 py-3 text-muted-foreground">
                             {tx.jobCardId ? (
@@ -663,10 +683,10 @@ export default function MonthlySummaryDetailModal({
                           Total Outward Consumption:
                         </td>
                         <td className="px-4 py-3 text-right font-black text-red-700 text-base bg-red-100/60">
-                          -{selectedReelFullHistory.totalOutwardQty.toLocaleString()} Kg
+                          -{selectedReelFullHistory.totalOutwardQty.toLocaleString()} {detailUnit}
                         </td>
                         <td colSpan={3} className="px-4 py-3 text-xs text-muted-foreground">
-                          Current Stock Remaining: <span className="font-bold text-foreground">{selectedReelFullHistory.currentBalance.toLocaleString()} Kg</span>
+                          Current Stock Remaining: <span className="font-bold text-foreground">{selectedReelFullHistory.currentBalance.toLocaleString()} {detailUnit}</span>
                         </td>
                       </tr>
                     </tfoot>
@@ -705,7 +725,8 @@ export default function MonthlySummaryDetailModal({
 
           </div>
         </div>
-      )}
+        );
+      })()}
 
     </div>
   );

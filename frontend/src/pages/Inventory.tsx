@@ -264,14 +264,16 @@ export default function Inventory() {
     return result;
   }, [reels, search, paperTypeFilter, activeTab, showReservedOnly]);
 
-  const { totalReels, totalWeight, totalValue } = useMemo(() => {
-    let tr = 0, tw = 0, tv = 0;
+  const { totalReels, totalWeight, totalHdpeMtr, totalValue } = useMemo(() => {
+    let tr = 0, tw = 0, tm = 0, tv = 0;
 
     if (metricFilter === 'CLOSING' || activeTab !== 'ACTIVE') {
       sortedAndFilteredReels.forEach(r => {
         const bal = Number(r.currentBalance) || 0;
+        const isHdpe = String(r.paperType || '').toUpperCase().trim() === 'HDPE';
         tr++;
-        tw += bal;
+        if (isHdpe) tm += bal;
+        else tw += bal;
         tv += bal * (Number(r.rate) || 0);
       });
     } else {
@@ -291,6 +293,7 @@ export default function Inventory() {
       });
 
       baseFilteredReels.forEach(r => {
+          const isHdpe = String(r.paperType || '').toUpperCase().trim() === 'HDPE';
           if (metricFilter === 'OPENING') {
               let currentBal = Number(r.currentBalance) || 0;
               const futureTxs = transactions.filter(tx => tx.reelId === r.id && tx.date && tx.date >= `${metricMonth}-01`);
@@ -301,7 +304,8 @@ export default function Inventory() {
               });
               if (Math.round(openingBal) > 0) {
                  tr++;
-                 tw += openingBal;
+                 if (isHdpe) tm += openingBal;
+                 else tw += openingBal;
                  tv += openingBal * (Number(r.rate) || 0);
               }
           } else if (metricFilter === 'IN') {
@@ -309,7 +313,8 @@ export default function Inventory() {
               let inW = monthTxs.reduce((sum, tx) => sum + (Number(tx.quantity) || 0), 0);
               if (inW > 0) {
                  tr++; 
-                 tw += inW;
+                 if (isHdpe) tm += inW;
+                 else tw += inW;
                  tv += inW * (Number(r.rate) || 0);
               }
           } else if (metricFilter === 'OUT') {
@@ -317,14 +322,15 @@ export default function Inventory() {
               let outW = monthTxs.reduce((sum, tx) => sum + (Number(tx.quantity) || 0), 0);
               if (outW > 0) {
                  tr++; 
-                 tw += outW;
+                 if (isHdpe) tm += outW;
+                 else tw += outW;
                  tv += outW * (Number(r.rate) || 0);
               }
           }
       });
     }
 
-    return { totalReels: tr, totalWeight: Math.round(tw), totalValue: Math.round(tv) };
+    return { totalReels: tr, totalWeight: Math.round(tw), totalHdpeMtr: Math.round(tm), totalValue: Math.round(tv) };
   }, [reels, search, paperTypeFilter, sortedAndFilteredReels, metricFilter, metricMonth, transactions, activeTab]);
 
   // Generate Issued Report
@@ -421,16 +427,18 @@ export default function Inventory() {
   const [isSavingRates, setIsSavingRates] = useState(false);
   const [rateUpdateSuccess, setRateUpdateSuccess] = useState('');
 
-  const { purchasedTotalWeight, purchasedTotalValue } = useMemo(() => {
+  const { purchasedTotalWeight, purchasedTotalMtr, purchasedTotalValue } = useMemo(() => {
     let tw = 0;
+    let tm = 0;
     let tv = 0;
     purchasedReelsForDate.forEach(r => {
       const w = Number(r.weight) || 0;
       const effectiveRate = pendingRateChanges[r.id] !== undefined ? pendingRateChanges[r.id] : (Number(r.rate) || 0);
-      tw += w;
+      if (String(r.paperType || '').toUpperCase().trim() === 'HDPE') tm += w;
+      else tw += w;
       tv += w * effectiveRate;
     });
-    return { purchasedTotalWeight: Math.round(tw), purchasedTotalValue: Math.round(tv) };
+    return { purchasedTotalWeight: Math.round(tw), purchasedTotalMtr: Math.round(tm), purchasedTotalValue: Math.round(tv) };
   }, [purchasedReelsForDate, pendingRateChanges]);
 
   // Unconsumed reels for the selected date
@@ -958,7 +966,13 @@ export default function Inventory() {
                 </div>
                 <div className="bg-primary/10 text-primary px-3 py-1.5 rounded-md font-medium border border-primary/20 shadow-sm">
                   {metricFilter === 'OUT' ? 'कुल Consumption (OUT): ' : metricFilter === 'IN' ? 'कुल Inward (IN): ' : metricFilter === 'OPENING' ? 'कुल Opening Stock: ' : 'कुल Stock Balance: '}
-                  <span className="font-bold">{totalWeight.toLocaleString()} Kg</span>
+                  <span className="font-bold">
+                    {paperTypeFilter === 'HDPE'
+                      ? `${totalHdpeMtr.toLocaleString()} Mtr`
+                      : totalHdpeMtr > 0
+                      ? `${totalWeight.toLocaleString()} Kg + ${totalHdpeMtr.toLocaleString()} Mtr (HDPE)`
+                      : `${totalWeight.toLocaleString()} Kg`}
+                  </span>
                 </div>
 
                 <div className="bg-green-100 text-green-800 px-3 py-1.5 rounded-md font-medium border border-green-200 shadow-sm">
@@ -1062,7 +1076,13 @@ export default function Inventory() {
                     Reels: <span className="font-bold">{purchasedReelsForDate.length}</span>
                   </div>
                   <div className="bg-primary/10 text-primary px-3 py-1.5 rounded-md font-medium border border-primary/20 shadow-sm">
-                    Total Weight: <span className="font-bold">{purchasedTotalWeight.toLocaleString()} Kg</span>
+                    Total Qty: <span className="font-bold">
+                      {purchasedTotalMtr > 0 && purchasedTotalWeight > 0
+                        ? `${purchasedTotalWeight.toLocaleString()} Kg + ${purchasedTotalMtr.toLocaleString()} Mtr`
+                        : purchasedTotalMtr > 0
+                        ? `${purchasedTotalMtr.toLocaleString()} Mtr`
+                        : `${purchasedTotalWeight.toLocaleString()} Kg`}
+                    </span>
                   </div>
                   <div className="bg-green-100 text-green-800 px-3 py-1.5 rounded-md font-medium border border-green-200 shadow-sm">
                     Total Value: <span className="font-bold">₹{Math.round(purchasedTotalValue).toLocaleString()}</span>
@@ -1452,7 +1472,13 @@ export default function Inventory() {
                 <tfoot className="bg-secondary/80 font-bold border-t-2 border-border sticky bottom-0">
                   <tr>
                     <td colSpan={hasRole('ADMIN') ? 5 : 4} className="px-6 py-3.5 text-right text-foreground uppercase tracking-wider text-xs">Total for Date:</td>
-                    <td className="px-6 py-3.5 text-blue-700 text-base">{purchasedTotalWeight.toLocaleString()} Kg</td>
+                    <td className="px-6 py-3.5 text-blue-700 text-base">
+                      {purchasedTotalMtr > 0 && purchasedTotalWeight > 0
+                        ? `${purchasedTotalWeight.toLocaleString()} Kg + ${purchasedTotalMtr.toLocaleString()} Mtr`
+                        : purchasedTotalMtr > 0
+                        ? `${purchasedTotalMtr.toLocaleString()} Mtr`
+                        : `${purchasedTotalWeight.toLocaleString()} Kg`}
+                    </td>
                     <td colSpan={2} className="px-6 py-3.5 text-green-700 text-base">₹{Math.round(purchasedTotalValue).toLocaleString()}</td>
                     <td colSpan={2} className="px-6 py-3.5 text-right text-muted-foreground text-xs">{purchasedReelsForDate.length} Reels</td>
                   </tr>
@@ -1475,9 +1501,11 @@ export default function Inventory() {
                   <tr key={i} className="hover:bg-muted/50 transition-colors">
                     <td className="px-6 py-4 font-bold text-foreground">{row.type}</td>
                     <td className="px-6 py-4 font-medium">{row.size}"</td>
-                    <td className="px-6 py-4 font-medium">{row.bf}</td>
+                    <td className="px-6 py-4 font-medium">{row.type === 'HDPE' ? '-' : row.bf}</td>
                     <td className="px-6 py-4 text-blue-600 font-bold">{row.count}</td>
-                    <td className="px-6 py-4 text-red-600 font-bold">{Math.round(row.totalWeight)} Kg</td>
+                    <td className="px-6 py-4 text-red-600 font-bold">
+                      {Math.round(row.totalWeight)} {row.type === 'HDPE' ? 'Mtr' : 'Kg'}
+                    </td>
                   </tr>
                 ))}
                 {issuedReportData.length === 0 && (
@@ -1494,7 +1522,15 @@ export default function Inventory() {
                   <tr>
                     <td colSpan={3} className="px-6 py-4 text-right text-foreground uppercase tracking-wider text-xs">Total for Date:</td>
                     <td className="px-6 py-4 text-blue-700 text-base">{issuedReportData.reduce((sum: number, r: any) => sum + r.count, 0)}</td>
-                    <td className="px-6 py-4 text-red-700 text-base">{Math.round(issuedReportData.reduce((sum: number, r: any) => sum + r.totalWeight, 0))} Kg</td>
+                    <td className="px-6 py-4 text-red-700 text-base">
+                      {(() => {
+                        const kgSum = Math.round(issuedReportData.filter((r: any) => r.type !== 'HDPE').reduce((sum: number, r: any) => sum + r.totalWeight, 0));
+                        const mtrSum = Math.round(issuedReportData.filter((r: any) => r.type === 'HDPE').reduce((sum: number, r: any) => sum + r.totalWeight, 0));
+                        if (mtrSum > 0 && kgSum > 0) return `${kgSum} Kg + ${mtrSum} Mtr`;
+                        if (mtrSum > 0) return `${mtrSum} Mtr`;
+                        return `${kgSum} Kg`;
+                      })()}
+                    </td>
                   </tr>
                 </tfoot>
               )}
@@ -1644,13 +1680,13 @@ export default function Inventory() {
                                   <span className="text-amber-600">🔒</span>
                                   <span className="underline decoration-dotted font-mono">JC #{res.jobCardNo}</span>
                                   <span className="text-[11px] font-bold text-amber-800 bg-amber-200/90 px-1 rounded">
-                                    {Math.round(res.allocatedWeight)} Kg
+                                    {Math.round(res.allocatedWeight)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}
                                   </span>
                                 </button>
                               ))}
                               {resList.length > 1 && (
                                 <span className="text-[10px] text-muted-foreground font-semibold">
-                                  Total Reserved: {Math.round(resWt)} Kg
+                                  Total Reserved: {Math.round(resWt)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}
                                 </span>
                               )}
                             </div>
@@ -1668,7 +1704,7 @@ export default function Inventory() {
                                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 cursor-pointer"
                                 title="Click to view details or clear orphaned reservation"
                               >
-                                <span>⚠️ Locked: {Math.round(resWt)} Kg</span>
+                                <span>⚠️ Locked: {Math.round(resWt)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}</span>
                               </button>
                             </div>
                           ) : (

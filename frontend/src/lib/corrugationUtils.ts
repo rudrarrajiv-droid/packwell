@@ -157,6 +157,15 @@ export function hdpeMtrToKg(mtr: number, reelSize: number): number {
   return Math.round(safeMtr * hdpeKgPerMtr(safeSize) * 100) / 100;
 }
 
+export function hdpeKgToMtr(kg: number, reelSize: number): number {
+  const safeKg = Number(kg) || 0;
+  const safeSize = Number(reelSize) || 0;
+  if (safeKg <= 0 || safeSize <= 0) return 0;
+  const perMtr = hdpeKgPerMtr(safeSize);
+  if (perMtr <= 0) return 0;
+  return Math.round((safeKg / perMtr) * 100) / 100;
+}
+
 /**
  * Calculates HDPE consumption in Meters, equivalent Weight in Kg (2" × 250 Mtr = 1 Kg),
  * and Cost in ₹ (strictly using per-meter rate).

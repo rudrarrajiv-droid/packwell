@@ -104,11 +104,11 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
 
     if (initialConsumedWeight > 0) {
       if (outWeight === '' || Number(outWeight) < 0) {
-        setError('Please enter a valid Production OUT weight.');
+        setError(`Please enter a valid Production OUT ${isHdpe ? 'length' : 'weight'}.`);
         return;
       }
       if (Number(outWeight) > weightNum) {
-        setError(`Production OUT weight (${outWeight} Kg) cannot exceed Initial Purchase Weight (${weightNum} Kg).`);
+        setError(`Production OUT ${isHdpe ? 'length' : 'weight'} (${outWeight} ${unitLabel}) cannot exceed Initial Purchase ${isHdpe ? 'Length' : 'Weight'} (${weightNum} ${unitLabel}).`);
         return;
       }
     }
@@ -329,21 +329,21 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
                   </div>
                 </div>
                 <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-200/60 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
-                  {isFullyConsumed ? 'Full Reel Outwarded (Nil Balance)' : `Current OUT: ${Math.round(initialConsumedWeight)} Kg`}
+                  {isFullyConsumed ? 'Full Reel Outwarded (Nil Balance)' : `Current OUT: ${Math.round(initialConsumedWeight * 10) / 10} ${unitLabel}`}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-foreground flex items-center justify-between">
-                    <span>Production OUT Weight (Kg)</span>
+                    <span>Production OUT {isHdpe ? 'Length (Mtr)' : 'Weight (Kg)'}</span>
                     <span className="text-[10px] text-muted-foreground font-normal">
-                      Original: {Math.round(initialConsumedWeight)} Kg
+                      Original: {Math.round(initialConsumedWeight * 10) / 10} {unitLabel}
                     </span>
                   </label>
                   <input
                     type="number"
-                    step="1"
+                    step="0.1"
                     value={outWeight}
                     onChange={(e) => {
                       setAdjustMode('CUSTOM');
@@ -391,7 +391,7 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
                         }}
                         className="text-primary focus:ring-primary h-3.5 w-3.5"
                       />
-                      <span>Keep OUT at {Math.round(initialConsumedWeight)} Kg (put difference in Balance)</span>
+                      <span>Keep OUT at {Math.round(initialConsumedWeight * 10) / 10} {unitLabel} (put difference in Balance)</span>
                     </label>
                   </div>
                 </div>
@@ -400,7 +400,7 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
               {isOutExceedsWeight && (
                 <div className="p-2 bg-destructive/10 rounded-md border border-destructive/20 text-xs text-destructive flex items-center gap-1.5 font-medium">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  Production OUT ({numericOutWeight} Kg) cannot exceed Initial Purchase Weight ({numericWatchedWeight} Kg).
+                  Production OUT ({numericOutWeight} {unitLabel}) cannot exceed Initial Purchase {isHdpe ? 'Length' : 'Weight'} ({numericWatchedWeight} {unitLabel}).
                 </div>
               )}
             </div>
@@ -413,25 +413,25 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
                 <Scale className="w-4 h-4 text-primary" /> Live Balance & OUT Summary
               </span>
               <span className="text-xs text-muted-foreground">
-                Formula: Balance = Initial Wt - Production OUT
+                Formula: Balance = Initial {isHdpe ? 'Len' : 'Wt'} - Production OUT
               </span>
             </div>
 
             <div className="grid grid-cols-3 gap-2.5 pt-1 text-center">
               <div className="bg-background/90 p-2.5 rounded-lg border border-border/70 shadow-sm">
-                <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">New Initial Wt</div>
-                <div className="text-base font-black text-foreground">{numericWatchedWeight || 0} Kg</div>
+                <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">New Initial {isHdpe ? 'Len' : 'Wt'}</div>
+                <div className="text-base font-black text-foreground">{numericWatchedWeight || 0} {unitLabel}</div>
               </div>
 
               <div className="bg-background/90 p-2.5 rounded-lg border border-border/70 shadow-sm">
                 <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Production OUT</div>
-                <div className="text-base font-black text-amber-600 dark:text-amber-400">-{numericOutWeight || 0} Kg</div>
+                <div className="text-base font-black text-amber-600 dark:text-amber-400">-{numericOutWeight || 0} {unitLabel}</div>
               </div>
 
               <div className="bg-background/90 p-2.5 rounded-lg border border-border/70 shadow-sm">
                 <div className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">Stock Balance</div>
                 <div className={`text-base font-black ${projectedBalance === 0 ? 'text-muted-foreground' : 'text-green-600'}`}>
-                  {projectedBalance} Kg
+                  {projectedBalance} {unitLabel}
                 </div>
               </div>
             </div>
@@ -439,7 +439,7 @@ export default function EditReelModal({ reel, onClose, onSuccess }: EditReelModa
             {initialConsumedWeight > 0 && (
               <p className="text-[11px] text-green-700 dark:text-green-400 font-medium flex items-center gap-1 pt-1">
                 <Check className="w-3.5 h-3.5 shrink-0" />
-                Production OUT transaction in history, ledger, and monthly summary will automatically update to <strong>{numericOutWeight} Kg</strong>.
+                Production OUT transaction in history, ledger, and monthly summary will automatically update to <strong>{numericOutWeight} {unitLabel}</strong>.
               </p>
             )}
           </div>

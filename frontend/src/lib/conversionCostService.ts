@@ -5,6 +5,7 @@ import { getFinishGoodTransactions } from './supabase/finishGoodService';
 import { getRawMaterials, getRawMaterialTransactions } from './supabase/rmService';
 import { getAttendanceByMonth, type AttendanceRecord } from './supabase/attendanceService';
 import { getEmployees } from './supabase/employeeService';
+import { hdpeMtrToKg } from './corrugationUtils';
 import { getSalaryVaultPayload, applyActualSalaryRevisionsToAttendance } from './supabase/salaryRevisionService';
 import { getMonthlyReports } from './supabase/mrService';
 import { getMonthlyExpenseAggregates, getExpenseCategories } from './supabase/cashLedgerService';
@@ -308,17 +309,18 @@ export const computeMonthlyConversionMetrics = ({
     Others: { conQty: 0, conAmt: 0 },
   };
 
-  const reelMap = new Map<string, { type: string; rate: number }>();
+  const reelMap = new Map<string, { type: string; rate: number; isHdpe: boolean; reelSize: number }>();
   (reels || []).forEach((r) => {
     let type = 'Semi Kraft';
     const pt = (r.paperType || '').toLowerCase();
+    const isHdpe = pt.trim() === 'hdpe';
     if (pt.includes('virgin') || pt.includes('vk')) type = 'Virgin Kraft';
     else if (pt.includes('chennai') || pt.includes('duplex')) type = 'Chennai';
     else if (pt.includes('other')) type = 'Others';
     else if (pt.includes('sk') || pt.includes('semi')) type = 'Semi Kraft';
     else if (pt.trim() !== '') type = 'Others';
     if (r.id) {
-      reelMap.set(r.id, { type, rate: r.rate || 0 });
+      reelMap.set(r.id, { type, rate: r.rate || 0, isHdpe, reelSize: Number(r.reelSize) || 0 });
     }
   });
 
@@ -331,13 +333,14 @@ export const computeMonthlyConversionMetrics = ({
     const type = reelInfo.type && paperStats[reelInfo.type] ? reelInfo.type : 'Semi Kraft';
     const rate = reelInfo.rate || 0;
     const date = txn.date;
-    const qty = Number(txn.quantity) || 0;
-    const amt = qty * rate;
+    const rawQty = Number(txn.quantity) || 0;
+    const qtyKg = reelInfo.isHdpe && reelInfo.reelSize > 0 ? hdpeMtrToKg(rawQty, reelInfo.reelSize) : rawQty;
+    const amt = rawQty * rate;
     const isAuditTxn = (txn.notes || '').toLowerCase().includes('audit');
 
     if (date >= monthStart && date < monthEnd && !isAuditTxn) {
       if (txn.type === 'OUTWARD' || txn.type === 'ALLOCATION') {
-        paperStats[type].conQty += qty;
+        paperStats[type].conQty += qtyKg;
         paperStats[type].conAmt += amt;
       }
     }

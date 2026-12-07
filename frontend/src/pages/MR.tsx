@@ -7,6 +7,7 @@ import { getRawMaterials, getRawMaterialTransactions } from '../lib/supabase/rmS
 import { getScrapEntries } from '../lib/supabase/scrapService';
 import { getAttendanceByMonth } from '../lib/supabase/attendanceService';
 import { getOrCreateMonthlyReport, saveBatchMonthlyExpenses } from '../lib/supabase/mrService';
+import { hdpeMtrToKg } from '../lib/corrugationUtils';
 import { useAuth } from '../contexts/AuthContext';
 import { 
   Loader2, Save, Printer, Plus, Trash2, CheckCircle2,
@@ -476,16 +477,17 @@ export default function MR() {
       "Others": { opnQty: 0, opnAmt: 0, purQty: 0, purAmt: 0, adjQty: 0, adjAmt: 0, conQty: 0, conAmt: 0, cloQty: 0, cloAmt: 0 },
     };
 
-    const reelMap = new Map<string, { type: string; rate: number }>();
+    const reelMap = new Map<string, { type: string; rate: number; isHdpe: boolean; reelSize: number }>();
     reels.forEach(r => {
       let type = "Semi Kraft";
       const pt = (r.paperType || '').toLowerCase();
+      const isHdpe = pt.trim() === 'hdpe';
       if (pt.includes('virgin') || pt.includes('vk')) type = "Virgin Kraft";
       else if (pt.includes('chennai') || pt.includes('duplex')) type = "Chennai";
       else if (pt.includes('other')) type = "Others";
       else if (pt.includes('sk') || pt.includes('semi')) type = "Semi Kraft";
       else if (pt.trim() !== '') type = "Others";
-      reelMap.set(r.id!, { type, rate: r.rate || 0 });
+      reelMap.set(r.id!, { type, rate: r.rate || 0, isHdpe, reelSize: Number(r.reelSize) || 0 });
     });
 
     const { monthStart, monthEnd } = getSafeMonthBounds(currentMonth);
@@ -497,8 +499,9 @@ export default function MR() {
       const type = (reelInfo.type && stats[reelInfo.type]) ? reelInfo.type : "Semi Kraft";
       const rate = reelInfo.rate || 0;
       const date = txn.date;
-      const qty = Number(txn.quantity) || 0;
-      const amt = qty * rate;
+      const rawQty = Number(txn.quantity) || 0;
+      const qty = reelInfo.isHdpe && reelInfo.reelSize > 0 ? hdpeMtrToKg(rawQty, reelInfo.reelSize) : rawQty;
+      const amt = rawQty * rate;
 
       const isAuditTxn = (txn.notes || '').toLowerCase().includes('audit');
 

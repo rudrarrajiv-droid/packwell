@@ -5,6 +5,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useAuth } from '../contexts/AuthContext';
 import { getOutwardReelTransactionsByMonth, getReelsByIds } from '../lib/supabase/reelService';
+import { hdpeMtrToKg } from '../lib/corrugationUtils';
 import { getDCRecordsByMonth, saveDCRecord, type DCRecord } from '../lib/supabase/dcRecordService';
 import { getAttendanceByMonth } from '../lib/supabase/attendanceService';
 import { getEmployees } from '../lib/supabase/employeeService';
@@ -85,12 +86,15 @@ export default function DC() {
         
         dayTx.forEach(tx => {
           const reel = allReels[tx.reelId];
-          const qty = tx.quantity || 0;
+          const rawQty = tx.quantity || 0;
           const rate = reel?.rate || 0;
-          const amt = qty * rate;
+          const amt = rawQty * rate;
 
-          const pt = String(reel?.paperType || '').toUpperCase();
+          const pt = String(reel?.paperType || '').toUpperCase().trim();
           const bfNum = Number(reel?.bf) || 0;
+          const qty = pt === 'HDPE' && Number(reel?.reelSize) > 0
+            ? hdpeMtrToKg(rawQty, Number(reel?.reelSize))
+            : rawQty;
 
           if (pt.includes('SK') || pt.includes('SEMI') || (pt.includes('CHENNAI') && !pt.includes('DUP') && !pt.includes('HWC'))) {
             skWeight += qty;
@@ -102,7 +106,7 @@ export default function DC() {
           } else if (pt.includes('DUPLEX') || pt.includes('HWC') || pt.includes('DUP')) {
             duplexWeight += qty;
           } else {
-            // fallback
+            // fallback (includes HDPE converted to Kg)
             skWeight += qty;
           }
 

@@ -5,6 +5,9 @@ import { getReelTransactionsByReelId, deleteReelTransaction, updateReelTransacti
 import { useAuth } from '../../contexts/AuthContext';
 import EditReelModal from './EditReelModal';
 
+const isHdpeReel = (r: any) => String(r?.paperType || '').toUpperCase().trim() === 'HDPE';
+const getReelUnit = (r: any): 'Mtr' | 'Kg' => (isHdpeReel(r) ? 'Mtr' : 'Kg');
+
 interface ReelHistoryModalProps {
   reels: any[];
   onClose: () => void;
@@ -220,6 +223,8 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
             <div className="flex-1 overflow-auto p-2 space-y-1">
               {filteredReels.map(r => {
                 const isSelected = selectedReel?.id === r.id;
+                const isHdpe = isHdpeReel(r);
+                const unit = getReelUnit(r);
                 return (
                   <button 
                     key={r.id} 
@@ -233,11 +238,13 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                     <div className="flex justify-between items-start mb-1">
                       <span className="font-bold text-foreground">{r.reelNumber}</span>
                       <span className={`text-xs font-bold ${r.currentBalance > 0 ? 'text-green-600' : 'text-muted-foreground'}`}>
-                        {r.currentBalance} Kg
+                        {r.currentBalance} {unit}
                       </span>
                     </div>
                     <div className="text-[11px] text-muted-foreground">
-                      {r.paperType} | {r.reelSize}" | {r.bf} BF | {r.gsm} GSM
+                      {isHdpe
+                        ? `${r.paperType} | ${r.reelSize}" | ${r.gsm || 90} GSM (Mtr)`
+                        : `${r.paperType} | ${r.reelSize}" | ${r.bf} BF | ${r.gsm} GSM`}
                     </div>
                   </button>
                 );
@@ -274,7 +281,9 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                         )}
                       </div>
                       <p className="text-sm text-foreground font-semibold mt-2">
-                        {selectedReel.paperType} • {selectedReel.reelSize}" Size • {selectedReel.bf} BF • {selectedReel.gsm} GSM
+                        {isHdpeReel(selectedReel)
+                          ? `${selectedReel.paperType} • ${selectedReel.reelSize}" Size • ${selectedReel.gsm || 90} GSM (Mtr)`
+                          : `${selectedReel.paperType} • ${selectedReel.reelSize}" Size • ${selectedReel.bf} BF • ${selectedReel.gsm} GSM`}
                       </p>
                     </div>
                     
@@ -289,12 +298,14 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                         Edit Reel
                       </button>
                       <div className="text-right bg-blue-50 px-4 py-2 rounded-lg border border-blue-100">
-                        <div className="text-[10px] uppercase text-blue-600 font-bold tracking-wider">Original Wt</div>
-                        <div className="text-xl font-bold text-blue-700">{selectedReel.weight} Kg</div>
+                        <div className="text-[10px] uppercase text-blue-600 font-bold tracking-wider">
+                          {isHdpeReel(selectedReel) ? 'Original Len' : 'Original Wt'}
+                        </div>
+                        <div className="text-xl font-bold text-blue-700">{selectedReel.weight} {getReelUnit(selectedReel)}</div>
                       </div>
                       <div className="text-right bg-green-50 px-4 py-2 rounded-lg border border-green-100 shadow-inner">
                         <div className="text-[10px] uppercase text-green-600 font-bold tracking-wider">Current Balance</div>
-                        <div className="text-xl font-bold text-green-700">{selectedReel.currentBalance} Kg</div>
+                        <div className="text-xl font-bold text-green-700">{selectedReel.currentBalance} {getReelUnit(selectedReel)}</div>
                       </div>
                     </div>
                   </div>
@@ -302,7 +313,9 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                   <div className="grid grid-cols-4 gap-6 text-sm">
                     <div>
                       <span className="text-muted-foreground block text-xs mb-1 font-medium">Rate</span>
-                      <span className="font-bold text-foreground">₹{selectedReel.rate ? Number(selectedReel.rate).toFixed(3) : '0.000'} / Kg</span>
+                      <span className="font-bold text-foreground">
+                        ₹{selectedReel.rate ? Number(selectedReel.rate).toFixed(isHdpeReel(selectedReel) ? 3 : 2) : '0.00'} / {getReelUnit(selectedReel)}
+                      </span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs mb-1 font-medium">Inward Date</span>
@@ -374,7 +387,7 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                               </div>
                               <div className="text-right">
                                 <div className={`font-bold text-lg leading-none ${tx.type === 'INWARD' ? 'text-green-600' : 'text-red-600'}`}>
-                                  {tx.type === 'INWARD' ? '+' : '-'}{tx.quantity} Kg
+                                  {tx.type === 'INWARD' ? '+' : '-'}{tx.quantity} {getReelUnit(selectedReel)}
                                 </div>
                               </div>
                             </div>
@@ -410,7 +423,7 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                                   </>
                                 )}
                                 <div className="text-xs font-bold bg-secondary px-2 py-1 rounded text-foreground">
-                                  Bal: {tx.remainingBalance} Kg
+                                  Bal: {tx.remainingBalance} {getReelUnit(selectedReel)}
                                 </div>
                               </div>
                             </div>
