@@ -112,8 +112,44 @@ img[src^="data:image/gif;base64,R0lGODlhAQAB"] {
   }
   /* Show only the print view container and its children */
   .print-view-container, .print-view-container *,
-  #job-card-print-area, #job-card-print-area * {
+  #job-card-print-area, #job-card-print-area *,
+  #md-executive-summary-printable, #md-executive-summary-printable * {
     visibility: visible !important;
+  }
+  /* When printing MD Executive Summary, collapse non-summary branches and fit neatly on A4 Landscape */
+  body:has(#md-executive-summary-printable) #root > :not(:has(#md-executive-summary-printable)),
+  body:has(#md-executive-summary-printable) #root > div > :not(:has(#md-executive-summary-printable)),
+  body:has(#md-executive-summary-printable) main > :not(:has(#md-executive-summary-printable)),
+  body:has(#md-executive-summary-printable) main > div > :not(:has(#md-executive-summary-printable)),
+  body:has(#md-executive-summary-printable) main > div > div > :not(:has(#md-executive-summary-printable)) {
+    display: none !important;
+  }
+  body:has(#md-executive-summary-printable) #root,
+  body:has(#md-executive-summary-printable) #root main:has(#md-executive-summary-printable),
+  body:has(#md-executive-summary-printable) #root div:has(#md-executive-summary-printable) {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+    background: white !important;
+  }
+  #md-executive-summary-printable {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 4mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: white !important;
   }
   #job-card-print-area {
     position: static !important;

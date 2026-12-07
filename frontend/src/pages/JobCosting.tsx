@@ -6,8 +6,12 @@ import {
   Calculator, Search, Download, Calendar,
   TrendingUp, TrendingDown, AlertTriangle, Layers,
   Eye, RefreshCw, Sparkles, FileText,
-  Printer, X, ArrowUpDown
+  Printer, X, ArrowUpDown, Lock, Award
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
+import { SalaryVaultPinGate } from './salary/ConfidentialSalaryVault';
+import MDExecutiveSummaryTab from './job-costing/MDExecutiveSummaryTab';
 import { getAllJobCards } from '../lib/supabase/jobCardService';
 import { getReels } from '../lib/supabase/reelService';
 import { getFinishGoods } from '../lib/supabase/finishGoodService';
@@ -161,6 +165,8 @@ const getPendingLabel = (row: JobCostingData): string => {
 };
 
 export default function JobCosting() {
+  const { user } = useAuth();
+  const isOwnerUser = isOwnerSalaryAdmin(user);
   const queryClient = useQueryClient();
   const outletContext = useOutletContext<{ headerSlotEl?: HTMLDivElement | null } | null>();
   const currentYearMonth = useMemo(() => getCurrentYearMonth(), []);
@@ -171,7 +177,9 @@ export default function JobCosting() {
   const [toDate, setToDate] = useState<string>(initialRange.end);
   const [isAllPeriod, setIsAllPeriod] = useState<boolean>(false);
 
-  const [activeTab, setActiveTab] = useState<'FULL_COSTING' | 'PAPER_PL'>('FULL_COSTING');
+  const [activeTab, setActiveTab] = useState<'FULL_COSTING' | 'PAPER_PL' | 'MD_SUMMARY'>('FULL_COSTING');
+  const [isMdUnlocked, setIsMdUnlocked] = useState<boolean>(false);
+  const [showMdPinModal, setShowMdPinModal] = useState<boolean>(false);
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState<'ALL' | 'PROFIT' | 'LOSS' | 'PENDING'>('ALL');
   const [sortOrder, setSortOrder] = useState<CostingSortOrder>('DEFAULT_SEQUENCE');
@@ -672,6 +680,33 @@ export default function JobCosting() {
                 {periodDprCount} DPR
               </span>
             </button>
+
+            {isOwnerUser && (
+              isMdUnlocked ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('MD_SUMMARY')}
+                  className={cn(
+                    'px-2.5 py-1 rounded-md text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
+                    activeTab === 'MD_SUMMARY'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-700 hover:bg-slate-200/70'
+                  )}
+                >
+                  <Award className="w-3.5 h-3.5 text-amber-400" />
+                  <span>MD Summary</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowMdPinModal(true)}
+                  title="Owner Executive View"
+                  className="px-1.5 py-1 rounded-md text-muted-foreground/60 hover:text-foreground hover:bg-background/80 transition-colors cursor-pointer inline-flex items-center"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                </button>
+              )
+            )}
           </div>
 
           {/* Month Selector, Quick Presets & Custom Date Range */}
@@ -755,6 +790,7 @@ export default function JobCosting() {
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
 
+            {activeTab !== 'MD_SUMMARY' && (
             <button
               type="button"
               onClick={handleExportExcel}
@@ -764,10 +800,12 @@ export default function JobCosting() {
               <Download className="w-3.5 h-3.5" />
               <span>Export</span>
             </button>
+            )}
           </div>
         </div>
 
         {/* Row 2: Search + Status Filter Pills + Profit/Loss Ranking Filter */}
+        {activeTab !== 'MD_SUMMARY' && (
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2">
           <div className="relative w-full lg:w-72">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -858,10 +896,22 @@ export default function JobCosting() {
             </span>
           )}
         </div>
+        )}
       </div>
 
-      {/* Paper P/L Report Tab OR Main Full Costing Table */}
-      {activeTab === 'PAPER_PL' ? (
+      {/* MD Executive Summary OR Paper P/L Report Tab OR Main Full Costing Table */}
+      {activeTab === 'MD_SUMMARY' && isOwnerUser && isMdUnlocked ? (
+        <MDExecutiveSummaryTab
+          periodRows={periodRows}
+          periodLabel={periodLabel}
+          searchActive={Boolean(search.trim())}
+          onSelectJob={(row) => setSelectedCosting(row)}
+          onLock={() => {
+            setIsMdUnlocked(false);
+            setActiveTab('FULL_COSTING');
+          }}
+        />
+      ) : activeTab === 'PAPER_PL' ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <PaperPLReportTab
             periodRows={periodRows}
@@ -1153,6 +1203,23 @@ export default function JobCosting() {
                 <PrintableJobCard jobCard={viewingJobCard} />
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner PIN Modal for MD Executive Summary */}
+      {isOwnerUser && showMdPinModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-card w-full max-w-md rounded-xl border border-border shadow-2xl p-5">
+            <SalaryVaultPinGate
+              compactTitle="Unlock MD Executive Summary"
+              onUnlocked={() => {
+                setIsMdUnlocked(true);
+                setActiveTab('MD_SUMMARY');
+                setShowMdPinModal(false);
+              }}
+              onCancel={() => setShowMdPinModal(false)}
+            />
           </div>
         </div>
       )}
