@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, Users, Package, X, CircleDashed, ChevronDown, ChevronUp, Trash2, Edit, FilterX, GitMerge, Lock, Sparkles, Copy } from 'lucide-react';
+import { Plus, Search, Users, Package, X, CircleDashed, ChevronDown, ChevronUp, Trash2, Edit, FilterX, GitMerge, Lock, Unlock, Eye, Sparkles, Copy } from 'lucide-react';
 import { useForm, useFieldArray } from 'react-hook-form';
 import { cn, getCustomerDisplayLabel } from '../lib/utils';
 import { getCustomers, createCustomer, updateCustomer, deleteCustomer, checkCustomerUsage, migrateCustomer } from '../lib/supabase/customerService';
@@ -11,6 +11,9 @@ import { calculateHdpeConsumption } from '../lib/corrugationUtils';
 import { lookupPaperSpecRate } from './job-costing/jobCostingService';
 import type { Customer, Product, ProductLayer } from '../lib/types/models';
 import { useAuth } from '../contexts/AuthContext';
+import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
+import { SalaryVaultPinGate } from './salary/ConfidentialSalaryVault';
+import LegacyProductConfigModal from './master-data/LegacyProductConfigModal';
 import RoleGuard from '../components/RoleGuard';
 import ExportButtons from '../components/ExportButtons';
 import { AddTradingItemModal } from './finish-goods/AddTradingItemModal';
@@ -49,6 +52,11 @@ export default function MasterData() {
   const [bulkActionCustomer, setBulkActionCustomer] = useState<string>('');
   const [isBulkUpdating, setIsBulkUpdating] = useState(false);
 
+  // RAJIV PAL PIN-protected Legacy Full Config Viewer State (strictly View Only)
+  const [isLegacyUnlocked, setIsLegacyUnlocked] = useState(false);
+  const [showLegacyPinModal, setShowLegacyPinModal] = useState(false);
+  const [viewingLegacyProduct, setViewingLegacyProduct] = useState<any | null>(null);
+
   const qc = useQueryClient();
   const { data: customers = [], isLoading: loadingC } = useQuery({ 
     queryKey: ['customers'], 
@@ -65,6 +73,7 @@ export default function MasterData() {
   
   const { user, hasRole } = useAuth();
   const isAdmin = hasRole('ADMIN') || user?.email === 'admin@packwell.com' || user?.email === 'packwell@packwell.com';
+  const isOwnerUser = isOwnerSalaryAdmin(user);
   const canDelete = isAdmin;
   const showCosting = isAdmin;
 
@@ -263,7 +272,13 @@ export default function MasterData() {
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-5 p-2 bg-secondary/30 rounded-xl border border-border">
         <div className="flex items-center gap-2">
           <button
-            onClick={() => { setCatalogView('active'); setSearch(''); setSelectedProducts(new Set()); }}
+            onClick={() => {
+              setCatalogView('active');
+              setSearch('');
+              setSelectedProducts(new Set());
+              setIsLegacyUnlocked(false);
+              setViewingLegacyProduct(null);
+            }}
             className={cn(
               "px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2.5 transition-all shadow-sm",
               catalogView === 'active'
@@ -363,14 +378,47 @@ export default function MasterData() {
       {/* Table Card */}
       <div className="flex-1 bg-card border border-border shadow-sm rounded-lg overflow-hidden flex flex-col">
         {catalogView === 'legacy' && (
-          <div className="mx-4 mt-4 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg flex items-center justify-between text-xs font-semibold text-amber-900 dark:text-amber-200">
+          <div className="mx-4 mt-4 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
             <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-amber-600 shrink-0" />
               <span>Yeh purana historical master data hai (Pre-26/11/2026). Naye Job Cards me yeh data nahi aayega. Kisi bhi record ko edit ya delete nahi kiya ja sakta.</span>
             </div>
-            <span className="bg-amber-200/80 text-amber-900 dark:bg-amber-900/60 dark:text-amber-100 px-2.5 py-1 rounded text-[11px] font-bold shrink-0 ml-2">
-              LOCKED / VIEW ONLY
-            </span>
+            <div className="flex items-center gap-2 shrink-0 ml-auto">
+              <span className="bg-amber-200/80 text-amber-900 dark:bg-amber-900/60 dark:text-amber-100 px-2.5 py-1 rounded text-[11px] font-bold">
+                LOCKED / VIEW ONLY
+              </span>
+              {isOwnerUser && (
+                isLegacyUnlocked ? (
+                  <>
+                    <span className="bg-emerald-600 text-white px-2.5 py-1 rounded text-[11px] font-bold inline-flex items-center gap-1">
+                      <Unlock className="w-3 h-3" />
+                      Full Config Unlocked
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsLegacyUnlocked(false);
+                        setViewingLegacyProduct(null);
+                      }}
+                      className="bg-slate-800 hover:bg-slate-900 text-white px-2.5 py-1 rounded text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      title="Lock Legacy Full Config"
+                    >
+                      <Lock className="w-3 h-3" />
+                      Lock
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowLegacyPinModal(true)}
+                    className="p-1.5 rounded bg-amber-200/70 hover:bg-amber-300/80 text-amber-950 transition-colors cursor-pointer"
+                    title="Unlock Legacy Full Configuration (PIN)"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                  </button>
+                )
+              )}
+            </div>
           </div>
         )}
         
@@ -576,10 +624,11 @@ export default function MasterData() {
               onCopy={catalogView === 'active' ? handleCopyProduct : undefined}
               onDelete={canDelete && catalogView === 'active' ? handleDeleteProduct : undefined}
               onMerge={canDelete && catalogView === 'active' ? (p) => setMergeData({ entity: p, type: 'product' }) : undefined}
-              selectedProducts={selectedProducts}
+              onViewFullConfig={catalogView === 'legacy' && isOwnerUser && isLegacyUnlocked ? (p) => setViewingLegacyProduct(p) : undefined}
+              selectedProducts={catalogView === 'active' ? selectedProducts : undefined}
               onToggleSelect={toggleProductSelection}
               onToggleSelectAll={toggleSelectAll}
-              showCosting={showCosting}
+              showCosting={catalogView === 'active' ? showCosting : false}
             />
           )}
         </div>
@@ -642,6 +691,30 @@ export default function MasterData() {
              <span className="font-medium">Checking usages...</span>
            </div>
         </div>
+      )}
+
+      {/* Owner PIN Unlock Modal for Legacy Full Config */}
+      {isOwnerUser && showLegacyPinModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-md rounded-xl border border-border shadow-2xl p-5">
+            <SalaryVaultPinGate
+              compactTitle="Unlock Legacy Full Configuration"
+              onUnlocked={() => {
+                setIsLegacyUnlocked(true);
+                setShowLegacyPinModal(false);
+              }}
+              onCancel={() => setShowLegacyPinModal(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Read-Only Full Configuration Modal for Legacy Products */}
+      {isOwnerUser && isLegacyUnlocked && viewingLegacyProduct && (
+        <LegacyProductConfigModal
+          product={viewingLegacyProduct}
+          onClose={() => setViewingLegacyProduct(null)}
+        />
       )}
     </div>
   );
@@ -781,10 +854,10 @@ function CustomersTable({ data, products, isLoading, onEdit, onDelete, onMerge }
 
 // ─── Products Table ───────────────────────────────────────────────────────────
 function ProductsTable({
-  data, isLoading, onEdit, onCopy, onDelete, onMerge,
+  data, isLoading, onEdit, onCopy, onDelete, onMerge, onViewFullConfig,
   selectedProducts, onToggleSelect, onToggleSelectAll, showCosting
 }: {
-  data: any[]; isLoading: boolean, onEdit?: (p: Product) => void, onCopy?: (p: Product) => void, onDelete?: (p: Product) => void, onMerge?: (p: Product) => void,
+  data: any[]; isLoading: boolean, onEdit?: (p: Product) => void, onCopy?: (p: Product) => void, onDelete?: (p: Product) => void, onMerge?: (p: Product) => void, onViewFullConfig?: (p: any) => void,
   selectedProducts?: Set<string>, onToggleSelect?: (id: string) => void, onToggleSelectAll?: () => void, showCosting?: boolean
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -841,6 +914,10 @@ function ProductsTable({
                   <button onClick={() => onEdit(p)} className='font-semibold text-primary hover:underline text-left'>
                     {p.itemName || '-'}
                   </button>
+                ) : onViewFullConfig ? (
+                  <button onClick={() => onViewFullConfig(p)} className='font-semibold text-primary hover:underline text-left' title='View Full Configuration'>
+                    {p.itemName || '-'}
+                  </button>
                 ) : (
                   <span className='font-semibold text-foreground'>{p.itemName || '-'}</span>
                 )}
@@ -868,6 +945,17 @@ function ProductsTable({
                 </button>
               </td>
               <td className="px-6 py-4 text-right flex justify-end gap-2">
+                {onViewFullConfig && (
+                  <button
+                    type="button"
+                    onClick={() => onViewFullConfig(p)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 transition-colors cursor-pointer"
+                    title="View Full Item Configuration (Read-Only)"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Full Config</span>
+                  </button>
+                )}
                 {onCopy && (
                   <button 
                     onClick={() => onCopy(p)} 
