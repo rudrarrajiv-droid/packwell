@@ -227,11 +227,12 @@ export default function MonthlyReportTab() {
         };
       })
       .filter(emp => {
+        const hasActivity = emp.totalPresent > 0 || emp.totalOTHours !== 0 || emp.totalRefreshment > 0;
         const isLeftBeforePeriod = Boolean(emp.leftDate && emp.leftDate < fromDate && (!emp.rejoinDate || emp.rejoinDate > toDate));
-        if (isLeftBeforePeriod && emp.totalPresent === 0 && emp.totalOTHours === 0) {
+        if (isLeftBeforePeriod && !hasActivity) {
           return false;
         }
-        if (!showAllEmployeesInMatrix && emp.totalPresent === 0 && emp.totalOTHours === 0) {
+        if (!showAllEmployeesInMatrix && !hasActivity) {
           return false;
         }
         return true;
@@ -285,7 +286,7 @@ export default function MonthlyReportTab() {
     });
 
     headerRow1.push('Total Days', 'Total OT (Hrs)', 'Total Ref (₹)', 'Days Amount (₹)', 'OT Amount (₹)', 'Gross Salary (₹)');
-    headerRow2.push('', '', '', '', '', '', '');
+    headerRow2.push('', '', '', '', '', '');
 
     const dataRows: (string | number)[][] = [headerRow1, headerRow2];
 
@@ -329,7 +330,7 @@ export default function MonthlyReportTab() {
       dataRows.push(row);
     });
 
-    const totalRow: (string | number)[] = ['TOTAL', '', '', '', ''];
+    const totalRow: (string | number)[] = ['TOTAL', '', '', '', '', ''];
     datesInRange.forEach(d => {
       const dt = dateTotals[d] || { present: 0, ot: 0, ref: 0 };
       totalRow.push(dt.present || 0, dt.ot || 0, dt.ref || 0);
@@ -352,20 +353,21 @@ export default function MonthlyReportTab() {
       { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
       { s: { r: 0, c: 3 }, e: { r: 1, c: 3 } },
       { s: { r: 0, c: 4 }, e: { r: 1, c: 4 } },
+      { s: { r: 0, c: 5 }, e: { r: 1, c: 5 } },
     ];
 
     datesInRange.forEach((_, i) => {
-      const startCol = 5 + i * 3;
+      const startCol = 6 + i * 3;
       merges.push({ s: { r: 0, c: startCol }, e: { r: 0, c: startCol + 2 } });
     });
 
-    const summaryStartCol = 5 + datesInRange.length * 3;
+    const summaryStartCol = 6 + datesInRange.length * 3;
     for (let c = 0; c < 6; c++) {
       merges.push({ s: { r: 0, c: summaryStartCol + c }, e: { r: 1, c: summaryStartCol + c } });
     }
 
     const lastRowIdx = dataRows.length - 1;
-    merges.push({ s: { r: lastRowIdx, c: 0 }, e: { r: lastRowIdx, c: 4 } });
+    merges.push({ s: { r: lastRowIdx, c: 0 }, e: { r: lastRowIdx, c: 5 } });
 
     worksheet['!merges'] = merges;
 
@@ -456,8 +458,8 @@ export default function MonthlyReportTab() {
   const tdClass = "px-3 py-3 border-b border-border";
 
   return (
-    <div className="flex flex-col h-full space-y-4">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center bg-card p-4 rounded-lg border border-border shadow-sm gap-4">
+    <div className="flex flex-col h-full min-h-0 space-y-4">
+      <div className="shrink-0 flex flex-col sm:flex-row justify-between items-start sm:items-center bg-card p-4 rounded-lg border border-border shadow-sm gap-4">
         <div>
           <h2 className="text-lg font-semibold text-foreground">Salary & Wages Report</h2>
           <p className="text-sm text-muted-foreground">Aggregated view of employee attendance and salary for selected period</p>
@@ -528,7 +530,7 @@ export default function MonthlyReportTab() {
         </div>
       </div>
 
-      <div className="flex gap-2">
+      <div className="shrink-0 flex gap-2">
         {(['ALL', 'COMPANY', 'WAGES_DINESH', 'WAGES_VIKAS'] as const).map(f => (
           <button
             key={f}

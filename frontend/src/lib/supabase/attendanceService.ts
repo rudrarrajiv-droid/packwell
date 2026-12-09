@@ -95,6 +95,7 @@ export const getAttendanceByMonth = async (yearMonth: string): Promise<Attendanc
       .select(SELECT_COLUMNS)
       .gte('attendance_date', startStr)
       .lt('attendance_date', nextMonthStr)
+      .order('firestore_document_id', { ascending: true })
       .range(from, from + step - 1);
 
     if (error) {
@@ -131,6 +132,7 @@ export const getAttendanceByDateRange = async (startDate: string, endDate: strin
       .select(SELECT_COLUMNS)
       .gte('attendance_date', startDate)
       .lte('attendance_date', endDate)
+      .order('firestore_document_id', { ascending: true })
       .range(from, from + step - 1);
 
     if (error) {

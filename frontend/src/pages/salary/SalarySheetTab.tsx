@@ -108,9 +108,11 @@ export default function SalarySheetTab() {
   const reportData = useMemo(() => {
     const data: any[] = [];
     
-    // Calculate required working days (excluding Sundays) in the period
-    const start = new Date(fromDate);
-    const end = new Date(toDate);
+    // Calculate required working days (excluding Sundays) in the period using local calendar parsing
+    const [sy, sm, sd] = fromDate.split('-').map(Number);
+    const [ey, em, ed] = toDate.split('-').map(Number);
+    const start = new Date(sy, (sm || 1) - 1, sd || 1);
+    const end = new Date(ey, (em || 1) - 1, ed || 1);
     let requiredWorkingDays = 0;
     for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
       if (d.getDay() !== 0) requiredWorkingDays++;
@@ -166,7 +168,9 @@ export default function SalarySheetTab() {
       
       let presentWorkingDays = 0;
       empRecords.forEach(r => {
-        if (new Date(r.date).getDay() !== 0 && r.present === 1) {
+        const [ry, rm, rd] = String(r.date).split('-').map(Number);
+        const dayOfWeek = new Date(ry, (rm || 1) - 1, rd || 1).getDay();
+        if (dayOfWeek !== 0 && r.present === 1) {
           presentWorkingDays++;
         }
       });
@@ -612,7 +616,7 @@ export default function SalarySheetTab() {
                     {/* Totals Row */}
                     {calculatedData.length > 0 && (
                       <tr className="bg-muted font-bold">
-                        <td colSpan={3} className={`${tdClass} text-right`}>TOTAL</td>
+                        <td colSpan={4} className={`${tdClass} text-right`}>TOTAL</td>
                         <td className={tdClass}>-</td>
                         <td className={tdClass}>{calculatedData.reduce((sum, r) => sum + r.totalPresent, 0)}</td>
                         <td className={tdClass}>{calculatedData.reduce((sum, r) => sum + r.totalOTHours, 0)}h</td>

@@ -823,7 +823,9 @@ export default function MR() {
       const otAmt = Number(r.otAmount) || 0;
       const refAmt = Number(r.refreshment) || 0;
       const presentDays = Number(r.present) || 0;
-      const perDayRate = presentDays > 0 ? Math.round(daysAmt / presentDays) : (emp?.basicSalary ? Math.round(emp.basicSalary / 30) : 0);
+      const [ymYear, ymMonth] = String(r.date || currentMonth).split('-').map(Number);
+      const monthDays = ymYear && ymMonth ? new Date(ymYear, ymMonth, 0).getDate() : 30;
+      const perDayRate = presentDays > 0 ? Math.round(daysAmt / presentDays) : (emp?.basicSalary ? Math.round(emp.basicSalary / monthDays) : 0);
       const total = Math.round(daysAmt + otAmt + refAmt);
 
       return {

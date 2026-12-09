@@ -288,6 +288,7 @@ export const deleteEmployee = async (employeeId: string, user: string): Promise<
     .from('employees')
     .update({
       is_active: false,
+      status: 'LEFT',
       updated_by: user,
       updated_at: new Date().toISOString(),
     })

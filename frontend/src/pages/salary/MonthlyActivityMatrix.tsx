@@ -72,7 +72,7 @@ export default function MonthlyActivityMatrix({
         };
       })
       .filter(emp => {
-        const hasActivity = (emp.totalPresent || 0) > 0 || (emp.totalOTHours || 0) > 0 || (emp.totalRefreshment || 0) > 0;
+        const hasActivity = (emp.totalPresent || 0) > 0 || (emp.totalOTHours || 0) !== 0 || (emp.totalRefreshment || 0) > 0;
         
         // If employee has any attendance in this month, ALWAYS show them
         if (hasActivity) {
@@ -149,9 +149,9 @@ export default function MonthlyActivityMatrix({
   const tdStickyClass = "px-2.5 py-2 text-xs font-medium border-b border-r border-border bg-card group-hover:bg-muted/40 transition-colors";
 
   return (
-    <div className="flex flex-col h-full space-y-2">
+    <div className="flex flex-col flex-1 min-h-0 space-y-2">
       {/* Top Controls & Legend Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 p-2.5 rounded-lg border border-border text-xs">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 bg-muted/30 p-2.5 rounded-lg border border-border text-xs">
         <div className="flex items-center gap-4 flex-wrap">
           <input
             type="text"

@@ -85,7 +85,7 @@ export default function Salary() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-hidden print:overflow-visible print:h-auto print:block">
+      <div className="flex-1 min-h-0 overflow-hidden print:overflow-visible print:h-auto print:block">
         {activeView === 'DAILY' && <DailyEntryTab />}
         {activeView === 'MONTHLY' && <MonthlyReportTab />}
         {activeView === 'EMPLOYEES' && <EmployeesTab />}

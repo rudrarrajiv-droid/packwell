@@ -8,7 +8,12 @@ import { getEmployees, type Employee } from '../../lib/supabase/employeeService'
 import { 
   getAttendanceByDate, saveDailyAttendance, moveDailyAttendance, type AttendanceRecord 
 } from '../../lib/supabase/attendanceService';
-import { getPublicBasicSalaryForDate } from '../../lib/supabase/salaryRevisionService';
+import {
+  getPublicBasicSalaryForDate,
+  getSalaryVaultPayload,
+  getActualBasicSalaryForDate,
+  type SalaryVaultPayload,
+} from '../../lib/supabase/salaryRevisionService';
 
 interface DailyAttendanceFormState {
   present: number;
@@ -24,6 +29,7 @@ export default function DailyEntryTab() {
   const [loadedDate, setLoadedDate] = useState<string>('');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [attendance, setAttendance] = useState<Record<string, DailyAttendanceFormState>>({});
+  const [salaryVault, setSalaryVault] = useState<SalaryVaultPayload>({ v: 1, employees: {} });
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [filter, setFilter] = useState<'ALL' | 'COMPANY' | 'WAGES_DINESH' | 'WAGES_VIKAS'>('ALL');
@@ -58,20 +64,20 @@ export default function DailyEntryTab() {
     setIsLoading(true);
     setMessage(null);
     try {
-      const [allEmps, records] = await Promise.all([
+      const [allEmps, records, vault] = await Promise.all([
         getEmployees(false),
-        getAttendanceByDate(dateToLoad)
+        getAttendanceByDate(dateToLoad),
+        getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
       ]);
+      setSalaryVault(vault);
       
       // Date-aware employee filtering:
-      // 1. August 2026 and older: keep all employees intact (Requirement 5)
-      // 2. Sept 1, 2026 onwards:
-      //    - If an employee has saved attendance on dateToLoad, always show them (preserve data)
-      //    - If an employee left on leftDate:
-      //      - If dateToLoad <= leftDate: show them (they worked on or before left date)
-      //      - If dateToLoad > leftDate:
-      //        - If employee rejoined on rejoinDate and dateToLoad >= rejoinDate: show them
-      //        - Otherwise: hide them from daily entry sheet (Requirement 1)
+      // 1. If employee already has saved attendance on dateToLoad, always show (preserve existing data)
+      // 2. August 2026 and older: keep all employees intact
+      // 3. Sept 1, 2026 onwards:
+      //    - Deleted employees (isActive === false) must never show unless historical record exists
+      //    - Employees with status === 'LEFT' show only up to leftDate (ignore older prior rejoinDate)
+      //    - Rejoined active employees stay hidden on intermediate dates (leftDate < date < rejoinDate)
       const eligibleEmps = allEmps.filter(emp => {
         const hasExistingRecord = records.some(
           r => r.employeeId === emp.id && (r.present > 0 || r.otHours !== 0 || r.refreshment > 0)
@@ -79,28 +85,28 @@ export default function DailyEntryTab() {
         if (hasExistingRecord) return true;
 
         if (dateToLoad < '2026-09-01') {
-          return true;
+          return emp.isActive !== false;
         }
 
-        // Active employees must ALWAYS show in daily attendance
-        const isActive = emp.status === 'ACTIVE' || (emp.status !== 'LEFT' && emp.isActive !== false);
-        if (isActive) {
-          return true;
-        }
-
-        // Only employees who are genuinely marked LEFT are checked against leftDate
-        const isLeft = emp.status === 'LEFT' || emp.isActive === false;
-        if (isLeft) {
-          const leftDateStr = emp.leftDate ? String(emp.leftDate).split('T')[0] : '';
-          const rejoinDateStr = emp.rejoinDate ? String(emp.rejoinDate).split('T')[0] : '';
-
-          if (leftDateStr && dateToLoad <= leftDateStr) {
-            return true;
-          }
-          if (rejoinDateStr && dateToLoad >= rejoinDateStr) {
-            return true;
-          }
+        // Deleted / deactivated employee without saved record on this date
+        if (emp.isActive === false) {
           return false;
+        }
+
+        const leftDateStr = emp.leftDate ? String(emp.leftDate).split('T')[0] : '';
+        const rejoinDateStr = emp.rejoinDate ? String(emp.rejoinDate).split('T')[0] : '';
+
+        if (emp.status === 'LEFT') {
+          if (!leftDateStr) return false;
+          // Show only on/before leftDate; old rejoinDate before leaving must NOT re-enable them
+          return dateToLoad <= leftDateStr;
+        }
+
+        // Currently ACTIVE: if employee previously left and later rejoined, hide for dates in between
+        if (leftDateStr && rejoinDateStr && rejoinDateStr > leftDateStr) {
+          if (dateToLoad > leftDateStr && dateToLoad < rejoinDateStr) {
+            return false;
+          }
         }
 
         return true;
@@ -221,12 +227,18 @@ export default function DailyEntryTab() {
   const calculateAmounts = (
     emp: Employee, 
     att: { present?: number; otHours?: any; refreshment?: any },
-    customDate?: string
+    customDate?: string,
+    overrideBasicSalary?: number
   ) => {
     const effectiveDate = customDate || loadedDate || pendingDate;
-    const dateObj = new Date(effectiveDate);
-    const daysInMonth = new Date(dateObj.getFullYear(), dateObj.getMonth() + 1, 0).getDate();
-    const activeBasic = getPublicBasicSalaryForDate(emp, effectiveDate);
+    const [yPart, mPart] = String(effectiveDate).split('-').map(Number);
+    const year = yPart || new Date().getFullYear();
+    const month = mPart || new Date().getMonth() + 1;
+    const daysInMonth = new Date(year, month, 0).getDate() || 30;
+    const activeBasic =
+      overrideBasicSalary !== undefined
+        ? overrideBasicSalary
+        : getPublicBasicSalaryForDate(emp, effectiveDate);
     const perDayRate = activeBasic / daysInMonth;
     const presentVal = Number(att?.present) || 0;
     const perDayAmount = perDayRate * presentVal;
@@ -236,12 +248,14 @@ export default function DailyEntryTab() {
     return { perDayAmount, otAmount };
   };
 
-  // Summary calculations
+  // Summary calculations (Est. Day Cost includes actual applicable salary revisions so it matches Conversion Report)
   const summary = useMemo(() => {
+    const effectiveDate = loadedDate || pendingDate;
     let totalPresent = 0, totalAbsent = 0, totalOT = 0, totalAmount = 0;
     employees.forEach(emp => {
       const att = attendance[emp.id!] || { present: 0, otHours: 0, refreshment: 0 };
-      const { perDayAmount, otAmount } = calculateAmounts(emp, att);
+      const actualBasic = getActualBasicSalaryForDate(emp, salaryVault.employees, effectiveDate);
+      const { perDayAmount, otAmount } = calculateAmounts(emp, att, effectiveDate, actualBasic);
       const presentVal = Number(att.present) || 0;
       const otVal = parseFloat(String(att.otHours || 0)) || 0;
       const refVal = Number(att.refreshment) || 0;
@@ -252,7 +266,7 @@ export default function DailyEntryTab() {
       totalAmount += perDayAmount + otAmount + refVal;
     });
     return { totalPresent, totalAbsent, totalOT, totalAmount };
-  }, [attendance, employees]);
+  }, [attendance, employees, loadedDate, pendingDate, salaryVault]);
 
   const handleSave = async () => {
     if (!loadedDate) {

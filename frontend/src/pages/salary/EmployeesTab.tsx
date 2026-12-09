@@ -272,6 +272,10 @@ export default function EmployeesTab() {
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEmp) return;
+    if (editStatus === 'LEFT' && !editLeftDate) {
+      alert('Please select Job Left Date before marking an employee as Left.');
+      return;
+    }
     try {
       setIsUpdating(true);
       await updateEmployee(editingEmp.id!, {
@@ -347,11 +351,13 @@ export default function EmployeesTab() {
 
   const filteredEmployees = employees.filter(emp => {
     const isLeft = emp.status === 'LEFT' || emp.isActive === false;
+    const cat = (emp.category || '').trim().toUpperCase();
+    const contractor = (emp.contractorName || '').trim().toLowerCase();
     if (filter === 'ACTIVE' && isLeft) return false;
     if (filter === 'LEFT' && !isLeft) return false;
-    if (filter === 'COMPANY' && emp.category !== 'COMPANY') return false;
-    if (filter === 'WAGES_DINESH' && !(emp.category === 'WAGES' && emp.contractorName === 'Dinesh')) return false;
-    if (filter === 'WAGES_VIKAS' && !(emp.category === 'WAGES' && emp.contractorName === 'Vikas')) return false;
+    if (filter === 'COMPANY' && cat !== 'COMPANY') return false;
+    if (filter === 'WAGES_DINESH' && !(cat === 'WAGES' && contractor === 'dinesh')) return false;
+    if (filter === 'WAGES_VIKAS' && !(cat === 'WAGES' && contractor === 'vikas')) return false;
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
