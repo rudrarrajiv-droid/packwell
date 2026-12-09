@@ -152,7 +152,7 @@ export default function DispatchPlanningSheet() {
 
   // Fetch Finish Goods (Customer Rates) from Supabase
   const { data: finishGoods = [] } = useQuery({
-    queryKey: ['finish_goods'],
+    queryKey: ['finishGoods'],
     queryFn: () => getFinishGoods() as Promise<any[]>,
     staleTime: 1000 * 60 * 10
   });
@@ -247,7 +247,7 @@ export default function DispatchPlanningSheet() {
     const res = await syncProductRateAcrossSystem(jobName, rateNum, customerName, planDate, user?.name || 'Dispatch Planning');
     if (res.success && (res.updatedProducts > 0 || res.updatedFinishGoods > 0)) {
       queryClient.invalidateQueries({ queryKey: ['products'] });
-      queryClient.invalidateQueries({ queryKey: ['finish_goods'] });
+      queryClient.invalidateQueries({ queryKey: ['finishGoods'] });
 
       setRateSyncToast(`✓ Rate ₹${rateNum} (Effective: ${formatDateToDMY(planDate)}) updated in Master Data & Finish Goods!`);
       setTimeout(() => setRateSyncToast(null), 3000);
@@ -320,18 +320,23 @@ export default function DispatchPlanningSheet() {
     loadPlanForDate(planDate);
   }, [planDate]);
 
-  // Realtime subscription + auto-polling so changes on other systems reflect automatically
+  // Realtime subscription + throttled focus refresh (no background polling interval)
   useEffect(() => {
+    let lastFocusSyncAt = Date.now();
+
     // A. Realtime WebSocket subscription
     const unsubscribe = subscribeToPlanningSheet('dispatch', planDate, (updatedCloudGroups) => {
       if (Array.isArray(updatedCloudGroups) && updatedCloudGroups.length > 0) {
+        lastFocusSyncAt = Date.now();
         setGroups(updatedCloudGroups);
         setLastSyncedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       }
     });
 
-    // B. Window focus refresh
+    // B. Window focus refresh (at most once every 60s since Realtime pushes live updates)
     const handleFocus = () => {
+      if (Date.now() - lastFocusSyncAt < 60_000) return;
+      lastFocusSyncAt = Date.now();
       fetchPlanningSheet('dispatch', planDate).then(cloudData => {
         if (cloudData && Array.isArray(cloudData) && cloudData.length > 0) {
           setGroups(cloudData);
@@ -341,13 +346,9 @@ export default function DispatchPlanningSheet() {
     };
     window.addEventListener('focus', handleFocus);
 
-    // C. 15-second background polling guarantee
-    const pollInterval = setInterval(handleFocus, 15000);
-
     return () => {
       unsubscribe();
       window.removeEventListener('focus', handleFocus);
-      clearInterval(pollInterval);
     };
   }, [planDate]);
 

@@ -14,6 +14,7 @@ import type { MonthlyReport } from './types/models';
 export const DEFAULT_STANDARD_CONVERSION_COST = 12;
 const STANDARD_RATE_STORAGE_KEY = 'packwell_standard_conversion_cost';
 const STANDARD_RATE_ENTITY = 'conversion_cost_settings';
+const MONTHLY_METRICS_CACHE_KEY = 'packwell_monthly_conversion_metrics_v1';
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
   "Engineer Food and Lodge Expense",
@@ -140,6 +141,60 @@ export const getCachedStandardConversionCost = (): number => {
     // Ignore storage read errors
   }
   return DEFAULT_STANDARD_CONVERSION_COST;
+};
+
+interface CachedMonthlyMetricsStore {
+  updatedAt: number;
+  byMonth: Record<string, MonthlyConversionMetrics>;
+}
+
+export const getCachedMonthlyConversionMetrics = (
+  months: string[]
+): { data: Record<string, MonthlyConversionMetrics>; updatedAt: number } | undefined => {
+  try {
+    const raw = localStorage.getItem(MONTHLY_METRICS_CACHE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as CachedMonthlyMetricsStore;
+    if (!parsed || typeof parsed.updatedAt !== 'number' || !parsed.byMonth) return undefined;
+
+    const subset: Record<string, MonthlyConversionMetrics> = {};
+    for (const m of months) {
+      if (!parsed.byMonth[m]) return undefined;
+      subset[m] = parsed.byMonth[m];
+    }
+    return { data: subset, updatedAt: parsed.updatedAt };
+  } catch {
+    return undefined;
+  }
+};
+
+export const saveCachedMonthlyConversionMetrics = (
+  metricsMap: Record<string, MonthlyConversionMetrics>
+): void => {
+  try {
+    const raw = localStorage.getItem(MONTHLY_METRICS_CACHE_KEY);
+    const existing: CachedMonthlyMetricsStore = raw
+      ? JSON.parse(raw)
+      : { updatedAt: 0, byMonth: {} };
+    const nextStore: CachedMonthlyMetricsStore = {
+      updatedAt: Date.now(),
+      byMonth: {
+        ...(existing?.byMonth || {}),
+        ...metricsMap,
+      },
+    };
+    localStorage.setItem(MONTHLY_METRICS_CACHE_KEY, JSON.stringify(nextStore));
+  } catch {
+    // Ignore storage write errors
+  }
+};
+
+export const clearMonthlyConversionCache = (): void => {
+  try {
+    localStorage.removeItem(MONTHLY_METRICS_CACHE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 };
 
 export const getStandardConversionCost = async (): Promise<StandardConversionCostInfo> => {
@@ -542,6 +597,8 @@ export const fetchMultiMonthConversionMetrics = async (
       report,
     });
   });
+
+  saveCachedMonthlyConversionMetrics(result);
 
   return result;
 };

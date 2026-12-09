@@ -67,7 +67,7 @@ export default function MasterData() {
     queryFn: () => getProducts() as unknown as Promise<Product[]>  
   });
   const { data: finishGoods = [] } = useQuery({ 
-    queryKey: ['finish_goods'], 
+    queryKey: ['finishGoods'], 
     queryFn: () => getFinishGoods() as unknown as Promise<any[]> 
   });
   
@@ -1181,7 +1181,7 @@ export function ProductModal({
   const hasAnyHdpeLayer = watchedLayers.some((l) => l?.paperType === 'HDPE');
 
   const { data: hdpeInventoryReels = [] } = useQuery({
-    queryKey: ['reels-all'],
+    queryKey: ['reels'],
     queryFn: () => getReels(),
     enabled: hasAnyHdpeLayer,
   });

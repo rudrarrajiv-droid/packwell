@@ -3,18 +3,29 @@ import { format, subMonths } from 'date-fns';
 import {
   DEFAULT_STANDARD_CONVERSION_COST,
   getCachedStandardConversionCost,
+  getCachedMonthlyConversionMetrics,
   getStandardConversionCost,
   getStandardConversionCostHistory,
   saveStandardConversionCost,
   fetchMultiMonthConversionMetrics,
 } from '../lib/conversionCostService';
 
-export function useConversionCost(selectedMonth?: string) {
+export interface UseConversionCostOptions {
+  includeHistory?: boolean;
+  includeMonthlyMetrics?: boolean;
+  monthlyStaleTimeMs?: number;
+}
+
+export function useConversionCost(selectedMonth?: string, options?: UseConversionCostOptions) {
   const queryClient = useQueryClient();
   const now = new Date();
   const currentMonth = format(now, 'yyyy-MM');
   const previousMonth = format(subMonths(now, 1), 'yyyy-MM');
   const targetMonth = selectedMonth || currentMonth;
+
+  const includeHistory = options?.includeHistory ?? false;
+  const includeMonthlyMetrics = options?.includeMonthlyMetrics ?? true;
+  const monthlyStaleTimeMs = options?.monthlyStaleTimeMs ?? 1000 * 60 * 15;
 
   const { data: standardInfo, isLoading: loadingStandard } = useQuery({
     queryKey: ['standardConversionCost'],
@@ -24,16 +35,20 @@ export function useConversionCost(selectedMonth?: string) {
       updatedBy: null,
       updatedAt: null,
     }),
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 15,
   });
 
   const { data: history = [], isLoading: loadingHistory } = useQuery({
     queryKey: ['standardConversionCostHistory'],
     queryFn: () => getStandardConversionCostHistory(15),
     staleTime: 1000 * 60 * 5,
+    enabled: includeHistory,
   });
 
   const monthsToFetch = Array.from(new Set([targetMonth, currentMonth, previousMonth]));
+  const cachedMonthly = includeMonthlyMetrics
+    ? getCachedMonthlyConversionMetrics(monthsToFetch)
+    : undefined;
 
   const {
     data: monthlyMetricsMap = {},
@@ -42,7 +57,10 @@ export function useConversionCost(selectedMonth?: string) {
   } = useQuery({
     queryKey: ['monthlyConversionStats', ...monthsToFetch],
     queryFn: () => fetchMultiMonthConversionMetrics(monthsToFetch),
-    staleTime: 1000 * 60 * 2,
+    initialData: cachedMonthly?.data,
+    initialDataUpdatedAt: cachedMonthly?.updatedAt,
+    staleTime: monthlyStaleTimeMs,
+    enabled: includeMonthlyMetrics,
   });
 
   const updateRateMutation = useMutation({

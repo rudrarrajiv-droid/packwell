@@ -187,18 +187,23 @@ export default function CorrugationPlanningSheet() {
     loadPlanForDate(selectedDate);
   }, [selectedDate]);
 
-  // Realtime subscription + auto-polling so changes on other systems reflect automatically
+  // Realtime subscription + throttled focus refresh (no background polling interval)
   useEffect(() => {
+    let lastFocusSyncAt = Date.now();
+
     // A. Realtime WebSocket subscription
     const unsubscribe = subscribeToPlanningSheet('corrugation', selectedDate, (updatedCloudRows) => {
       if (Array.isArray(updatedCloudRows) && updatedCloudRows.length > 0) {
+        lastFocusSyncAt = Date.now();
         setRows(updatedCloudRows);
         setLastSyncedTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       }
     });
 
-    // B. Window focus refresh
+    // B. Window focus refresh (at most once every 60s since Realtime pushes live updates)
     const handleFocus = () => {
+      if (Date.now() - lastFocusSyncAt < 60_000) return;
+      lastFocusSyncAt = Date.now();
       fetchPlanningSheet('corrugation', selectedDate).then(cloudData => {
         if (cloudData && Array.isArray(cloudData) && cloudData.length > 0) {
           setRows(cloudData);
@@ -208,13 +213,9 @@ export default function CorrugationPlanningSheet() {
     };
     window.addEventListener('focus', handleFocus);
 
-    // C. 15-second background polling guarantee
-    const pollInterval = setInterval(handleFocus, 15000);
-
     return () => {
       unsubscribe();
       window.removeEventListener('focus', handleFocus);
-      clearInterval(pollInterval);
     };
   }, [selectedDate]);
 

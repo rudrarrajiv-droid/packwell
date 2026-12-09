@@ -67,15 +67,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const events = ['mousedown', 'mousemove', 'keypress', 'scroll', 'touchstart'];
     events.forEach(event => document.addEventListener(event, updateActivity, true));
     
-    // Check every minute if 60 mins have passed
+    // Check every minute locally for 60-min idle logout, but sync session heartbeat to Supabase at most every 5 mins
+    let lastServerSyncAt = Date.now();
     const interval = setInterval(() => {
+      const nowMs = Date.now();
       const lastActive = parseInt(localStorage.getItem('packwell_last_active') || '0', 10);
-      const isIdle = Date.now() - lastActive > 60 * 60 * 1000; // 60 minutes
+      const isIdle = nowMs - lastActive > 60 * 60 * 1000; // 60 minutes
       
       if (isIdle) {
         logout(); // Logs out on server and locally
-      } else if (sessionId) {
-        // Keep session alive on server
+      } else if (sessionId && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
+        lastServerSyncAt = nowMs;
         updateSessionActivity(sessionId);
       }
     }, 60000);

@@ -510,9 +510,7 @@ export default function JobCards() {
                                     await Promise.all([
                                       refetchCards(),
                                       queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
-                                      queryClient.invalidateQueries({ queryKey: ['jobCards'] }),
                                       queryClient.invalidateQueries({ queryKey: ['reels'] }),
-                                      queryClient.invalidateQueries({ queryKey: ['reels-all'] }),
                                       queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] }),
                                       queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
                                     ]);
@@ -573,7 +571,6 @@ export default function JobCards() {
             setCorrectingJobCard(null);
             refetchCards();
             queryClient.invalidateQueries({ queryKey: ['jobcards'] });
-            queryClient.invalidateQueries({ queryKey: ['jobCards'] });
             queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] });
           }}
         />

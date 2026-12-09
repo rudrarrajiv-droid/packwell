@@ -45,7 +45,11 @@ export default function ConversionCost() {
     refetchMonthly,
     updateStandardRate,
     isUpdatingRate,
-  } = useConversionCost(selectedMonth);
+  } = useConversionCost(selectedMonth, {
+    includeHistory: true,
+    includeMonthlyMetrics: true,
+    monthlyStaleTimeMs: 1000 * 60 * 5,
+  });
 
   const [rateInput, setRateInput] = useState<string>(String(standardRate));
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -69,7 +73,7 @@ export default function ConversionCost() {
   const { data: trendMap = {}, isLoading: loadingTrend, refetch: refetchTrend } = useQuery({
     queryKey: ['conversionCostTrend', ...trendMonths],
     queryFn: () => fetchMultiMonthConversionMetrics(trendMonths),
-    staleTime: 1000 * 60 * 2,
+    staleTime: 1000 * 60 * 15,
   });
 
   const trendRows = useMemo(() => {

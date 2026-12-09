@@ -176,6 +176,8 @@ export default function PurchaseOrders() {
   const { data: deletedPurchaseOrders = [] } = useQuery({
     queryKey: ['deletedPurchaseOrders'],
     queryFn: () => getDeletedPurchaseOrders(),
+    enabled: statusFilter === 'DELETED',
+    staleTime: 1000 * 60 * 5,
   });
 
   const { data: customers = [] } = useQuery({
@@ -480,9 +482,7 @@ export default function PurchaseOrders() {
         queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] }),
         queryClient.invalidateQueries({ queryKey: ['deletedPurchaseOrders'] }),
         queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
-        queryClient.invalidateQueries({ queryKey: ['jobCards'] }),
         queryClient.invalidateQueries({ queryKey: ['reels'] }),
-        queryClient.invalidateQueries({ queryKey: ['reels-all'] }),
         queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] }),
       ]);
       setPoToDeleteModal(null);
@@ -770,7 +770,7 @@ export default function PurchaseOrders() {
                   statusFilter === 'DELETED' ? "bg-red-600 text-white" : "bg-red-500/10 text-red-700 dark:text-red-300 hover:bg-red-500/20"
                 )}
               >
-                Deleted ({deletedPurchaseOrders.length})
+                {statusFilter === 'DELETED' ? `Deleted (${deletedPurchaseOrders.length})` : 'Deleted'}
               </button>
             </div>
           )}
@@ -1255,9 +1255,7 @@ export default function PurchaseOrders() {
             queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
             queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
             queryClient.invalidateQueries({ queryKey: ['jobcards'] });
-            queryClient.invalidateQueries({ queryKey: ['jobCards'] });
             queryClient.invalidateQueries({ queryKey: ['reels'] });
-            queryClient.invalidateQueries({ queryKey: ['reels-all'] });
             queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] });
 
             // Single-Pass Flow: Reel allocation already completed inside JobCardModal Step 2 -> go straight to Print / PDF preview

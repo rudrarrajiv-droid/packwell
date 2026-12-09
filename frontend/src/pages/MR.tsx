@@ -23,6 +23,7 @@ import CashLedgerModal from './CashLedgerModal';
 import ConsumableBreakdownModal, { type RmBreakdownItem } from './ConsumableBreakdownModal';
 import RMPurchaseDetailsModal, { isRMAuditTransaction } from './rm/RMPurchaseDetailsModal';
 import { getMonthlyExpenseAggregates, getExpenseCategories, getCashClosingBalanceForMonth, getCashLedgerEntries } from '../lib/supabase/cashLedgerService';
+import { clearMonthlyConversionCache } from '../lib/conversionCostService';
 import { getEmployees } from '../lib/supabase/employeeService';
 import {
   isOwnerSalaryAdmin,
@@ -455,6 +456,7 @@ export default function MR() {
 
       await saveBatchMonthlyExpenses(report.id, dataToSave, user?.name || 'System');
       refetchReport();
+      clearMonthlyConversionCache();
       queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] });
       queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] });
       setSaveSuccess(true);

@@ -46,14 +46,18 @@ export default function DC() {
   const fetchData = async () => {
     setIsLoading(true);
     try {
-      const [transactions, allReels, dcRecords, rawAttendance, employees, salaryVault] = await Promise.all([
+      const [transactions, dcRecords, rawAttendance, employees, salaryVault] = await Promise.all([
         getOutwardReelTransactionsByMonth(selectedMonth),
-        getReelsByIds([]), // Fetches all active reels
         getDCRecordsByMonth(selectedMonth),
         getAttendanceByMonth(selectedMonth),
         getEmployees(false),
         getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
       ]);
+
+      const referencedReelIds = Array.from(
+        new Set(transactions.map((t) => t.reelId).filter((id): id is string => Boolean(id)))
+      );
+      const allReels = referencedReelIds.length > 0 ? await getReelsByIds(referencedReelIds) : {};
 
       const attendance = applyActualSalaryRevisionsToAttendance(
         rawAttendance,

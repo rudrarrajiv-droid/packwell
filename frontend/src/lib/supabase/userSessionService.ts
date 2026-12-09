@@ -120,17 +120,9 @@ export const deleteSession = async (sessionId: string): Promise<void> => {
 export const updateSessionActivity = async (sessionId: string): Promise<void> => {
   try {
     const now = new Date().toISOString();
-    const { data } = await supabase
-      .from('user_sessions')
-      .select('raw_data')
-      .eq('firestore_document_id', sessionId)
-      .maybeSingle();
-
-    const mergedRawData = { ...(data?.raw_data ?? {}), lastActive: now };
-
     await supabase
       .from('user_sessions')
-      .update({ last_active: now, raw_data: mergedRawData })
+      .update({ last_active: now })
       .eq('firestore_document_id', sessionId);
   } catch {
     // Ignore errors for activity updates (might be deleted already)

@@ -28,7 +28,11 @@ export default function AppLayout() {
     currentMonthMetrics,
     previousMonthMetrics,
     loadingMonthly,
-  } = useConversionCost();
+  } = useConversionCost(undefined, {
+    includeHistory: false,
+    includeMonthlyMetrics: true,
+    monthlyStaleTimeMs: 1000 * 60 * 60, // Refresh global header pill at most hourly (cached in localStorage)
+  });
 
   const currentActual = currentMonthMetrics?.actualConversionCostPerKg ?? 0;
   const prevActual = previousMonthMetrics?.actualConversionCostPerKg ?? 0;

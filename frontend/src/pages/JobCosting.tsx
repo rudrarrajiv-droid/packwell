@@ -260,17 +260,20 @@ export default function JobCosting() {
     [selectedMonth, isAllPeriod, fromDate, toDate]
   );
 
-  const { standardRate } = useConversionCost();
+  const { standardRate } = useConversionCost(undefined, {
+    includeHistory: false,
+    includeMonthlyMetrics: false,
+  });
 
   // 1. Fetch Job Cards
   const { data: jobCards = [], isLoading: loadingJobCards, refetch: refetchJobCards } = useQuery({
-    queryKey: ['jobCards'],
+    queryKey: ['jobcards'],
     queryFn: getAllJobCards,
   });
 
   // 2. Fetch Reels Inventory for paper rates
   const { data: reels = [] } = useQuery({
-    queryKey: ['reels-all'],
+    queryKey: ['reels'],
     queryFn: () => getReels() as Promise<any[]>,
   });
 
@@ -485,8 +488,7 @@ export default function JobCosting() {
 
   const handleModalSaved = (updated: JobCostingData) => {
     setSelectedCosting(updated);
-    queryClient.invalidateQueries({ queryKey: ['jobCards'] });
-    queryClient.invalidateQueries({ queryKey: ['reels-all'] });
+    queryClient.invalidateQueries({ queryKey: ['jobcards'] });
     queryClient.invalidateQueries({ queryKey: ['reels'] });
   };
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Clock, CheckCircle2, AlertTriangle, LayoutDashboard, MessageSquarePlus, Activity, CalendarClock } from 'lucide-react';
+import { Clock, CheckCircle2, AlertTriangle, LayoutDashboard, MessageSquarePlus, Activity, CalendarClock, RefreshCw } from 'lucide-react';
 import { getJobCards } from '../lib/supabase/jobCardService';
 import { cn } from '../lib/utils';
 import CompleteProductionModal from './job-cards/CompleteProductionModal';
@@ -18,13 +18,13 @@ export default function ProductionTracker() {
     return () => clearInterval(timer);
   }, []);
 
-  const { data: jobCards = [], isLoading, refetch } = useQuery({
+  const { data: jobCards = [], isLoading, refetch, isFetching } = useQuery({
     queryKey: ['production-tracker'],
     queryFn: async () => {
       const allCards = await getJobCards({ statuses: ['IN_PROCESS', 'COMPLETED'] }) as any[];
       return allCards.filter(jc => jc.status === 'IN_PROCESS' || jc.status === 'COMPLETED');
     },
-    refetchInterval: 60000 // Refetch every minute automatically
+    staleTime: 1000 * 60 * 3,
   });
 
   const activeJobs = jobCards
@@ -60,12 +60,23 @@ export default function ProductionTracker() {
 
   return (
     <div className="h-full flex flex-col p-6 max-w-7xl mx-auto w-full gap-8">
-      <div>
-        <h1 className="text-3xl font-bold text-foreground flex items-center gap-3">
-          <LayoutDashboard className="w-8 h-8 text-primary" />
-          Production Tracker
-        </h1>
-        <p className="text-muted-foreground mt-1">Live monitoring of active Job Cards on the production floor.</p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold text-foreground flex items-center gap-3">
+            <LayoutDashboard className="w-8 h-8 text-primary" />
+            Production Tracker
+          </h1>
+          <p className="text-muted-foreground mt-1">Monitoring of active Job Cards on the production floor.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg border border-border bg-card hover:bg-muted text-foreground shadow-xs transition-colors"
+        >
+          <RefreshCw className={cn("w-3.5 h-3.5", isFetching && "animate-spin")} />
+          {isFetching ? 'Refreshing...' : 'Refresh'}
+        </button>
       </div>
 
       {/* DASHBOARD METRICS */}

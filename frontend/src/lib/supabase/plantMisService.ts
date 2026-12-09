@@ -788,11 +788,21 @@ export const getFinishGoodsStockValuation = async (_asOfDate?: string): Promise<
 };
 
 export const getAutoFillProducedFgForDate = async (dateStr: string): Promise<Array<{ vendorName: string; itemName: string; qtyBox: number }>> => {
+  // Narrow to a conservative 3-day window before exact JS date matching (handles UTC/IST offsets)
+  const baseDate = new Date(`${dateStr}T00:00:00Z`);
+  const hasValidWindow = !isNaN(baseDate.getTime());
+  const prevDayStr = hasValidWindow ? new Date(baseDate.getTime() - 86400000).toISOString().split('T')[0] : '';
+  const nextDayEndStr = hasValidWindow ? `${new Date(baseDate.getTime() + 86400000).toISOString().split('T')[0]}T23:59:59.999Z` : '';
+
   // 1. Fetch Inward Finish Good Transactions for that date (Production Inward)
-  const { data: txData } = await supabase
+  let txQuery = supabase
     .from('finish_good_transactions')
     .select('customer_name, product_name, quantity, type, category, date, transaction_date')
     .eq('type', 'IN');
+  if (hasValidWindow) {
+    txQuery = txQuery.or(`and(transaction_date.gte.${prevDayStr},transaction_date.lte.${nextDayEndStr}),transaction_date.is.null`);
+  }
+  const { data: txData } = await txQuery;
 
   const filteredTx = (txData || []).filter((tx: any) => {
     const d = (tx.transaction_date || tx.date || '').split('T')[0];
@@ -800,10 +810,14 @@ export const getAutoFillProducedFgForDate = async (dateStr: string): Promise<Arr
   });
 
   // 2. Fetch Completed Job Cards for that date
-  const { data: jcData } = await supabase
+  let jcQuery = supabase
     .from('job_cards')
     .select('customer_name, product_name, total_po_qty, completed_at, status')
     .eq('status', 'COMPLETED');
+  if (hasValidWindow) {
+    jcQuery = jcQuery.gte('completed_at', prevDayStr).lte('completed_at', nextDayEndStr);
+  }
+  const { data: jcData } = await jcQuery;
 
   const filteredJc = (jcData || []).filter((jc: any) => {
     const d = (jc.completed_at || '').split('T')[0];

@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { Layers, Clock, Activity, CheckCircle2, AlertCircle, Snowflake, Unlock, ShieldAlert, ShieldCheck, ShieldX, Printer, X, Flame, ArrowRight, AlertTriangle } from 'lucide-react';
+import { Layers, Clock, Activity, CheckCircle2, AlertCircle, Snowflake, Unlock, ShieldAlert, ShieldCheck, ShieldX, Printer, X, Flame, ArrowRight, AlertTriangle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import DashboardListModal from './dashboard/DashboardListModal';
 import PrintableJobCard from './job-cards/PrintableJobCard';
@@ -25,22 +25,22 @@ export default function Dashboard() {
   });
   const [radarFilter, setRadarFilter] = useState<'ALL' | 'OVERDUE' | 'TODAY' | 'NEXT48' | 'IN_PROCESS'>('ALL');
 
-  const { data: jobCards = [], isLoading: loadingJC } = useQuery({
+  const { data: jobCards = [], isLoading: loadingJC, refetch: refetchJC } = useQuery({
     queryKey: ['dashboard-jobcards'],
     queryFn: () => getJobCards() as Promise<any[]>,
-    refetchInterval: 10000
+    staleTime: 1000 * 60 * 2,
   });
 
-  const { data: activityLogs = [], isLoading: loadingLogs } = useQuery({
+  const { data: activityLogs = [], isLoading: loadingLogs, refetch: refetchLogs } = useQuery({
     queryKey: ['dashboard-logs'],
     queryFn: () => getRecentActivityLogs(50),
-    refetchInterval: 10000
+    staleTime: 1000 * 60 * 2,
   });
 
   const { data: frozenReels = [], isLoading: loadingFrozen, refetch: refetchFrozen } = useQuery({
     queryKey: ['dashboard-frozen-reels'],
     queryFn: () => getFrozenReels() as Promise<any[]>,
-    refetchInterval: 10000,
+    staleTime: 1000 * 60 * 2,
     enabled: hasRole('ADMIN')
   });
 
@@ -66,7 +66,7 @@ export default function Dashboard() {
           return true;
         });
     },
-    refetchInterval: 10000,
+    staleTime: 1000 * 60 * 2,
     enabled: hasRole('ADMIN')
   });
 
@@ -230,9 +230,27 @@ export default function Dashboard() {
 
   return (
     <div className="h-full flex flex-col">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Operational Dashboard</h1>
-        <p className="text-muted-foreground text-sm mt-1">Real-time overview of production metrics</p>
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">Operational Dashboard</h1>
+          <p className="text-muted-foreground text-sm mt-1">Overview of production metrics</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            refetchJC();
+            refetchLogs();
+            if (hasRole('ADMIN')) {
+              refetchFrozen();
+              refetchApprovals();
+            }
+          }}
+          className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-lg border border-border bg-card hover:bg-muted text-foreground shadow-xs transition-colors"
+          title="Refresh Dashboard Metrics"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Refresh
+        </button>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6 mb-8">
