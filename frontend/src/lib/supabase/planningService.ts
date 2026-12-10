@@ -149,27 +149,48 @@ export function subscribeToPlanningSheet(
   planDate: string,
   onUpdate: (data: any[]) => void
 ) {
-  const channel = supabase
-    .channel(`planning_realtime_${sheetType}_${planDate}_${Date.now()}`)
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'daily_planning_sheets',
-        filter: `sheet_type=eq.${sheetType}`
-      },
-      (payload: any) => {
-        const newRecord = payload.new;
-        if (newRecord && newRecord.plan_date === planDate && Array.isArray(newRecord.data)) {
-          onUpdate(newRecord.data);
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+
+  const connect = () => {
+    if (channel || document.hidden) return;
+    channel = supabase
+      .channel(`planning_realtime_${sheetType}_${planDate}_${Date.now()}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'daily_planning_sheets',
+          filter: `sheet_type=eq.${sheetType}`
+        },
+        (payload: any) => {
+          const newRecord = payload.new;
+          if (newRecord && newRecord.plan_date === planDate && Array.isArray(newRecord.data)) {
+            onUpdate(newRecord.data);
+          }
         }
-      }
-    )
-    .subscribe();
+      )
+      .subscribe();
+  };
+
+  const disconnect = () => {
+    if (channel) {
+      void supabase.removeChannel(channel);
+      channel = null;
+    }
+  };
+
+  const handleVisibility = () => {
+    if (document.hidden) disconnect();
+    else connect();
+  };
+
+  connect();
+  document.addEventListener('visibilitychange', handleVisibility);
 
   return () => {
-    supabase.removeChannel(channel);
+    document.removeEventListener('visibilitychange', handleVisibility);
+    disconnect();
   };
 }
 

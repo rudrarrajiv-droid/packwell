@@ -51,31 +51,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(false);
   }, []);
 
-  // Realtime Session Listener & cross-tab logout sync
+  // Realtime Session Listener (paused when tab is hidden) & cross-tab logout sync
   useEffect(() => {
     if (sessionId && user) {
-      const unsubscribe = listenToSession(sessionId, () => {
-        // Session was deleted remotely
-        logoutLocally();
-      });
+      let unsubscribeRealtime: (() => void) | null = null;
+
+      const connectRealtime = () => {
+        if (unsubscribeRealtime || document.hidden || isSessionIdleExpired()) return;
+        unsubscribeRealtime = listenToSession(sessionId, () => {
+          logoutLocally();
+        });
+      };
+
+      const disconnectRealtime = () => {
+        if (unsubscribeRealtime) {
+          unsubscribeRealtime();
+          unsubscribeRealtime = null;
+        }
+      };
+
+      const handleVisibility = () => {
+        if (document.hidden) {
+          disconnectRealtime();
+        } else {
+          connectRealtime();
+        }
+      };
+
       const handleStorage = (e: StorageEvent) => {
         if (e.key === 'packwell_session_id' && !e.newValue) {
           logoutLocally();
         }
       };
+
+      connectRealtime();
+      document.addEventListener('visibilitychange', handleVisibility);
       window.addEventListener('storage', handleStorage);
       return () => {
-        unsubscribe();
+        disconnectRealtime();
+        document.removeEventListener('visibilitychange', handleVisibility);
         window.removeEventListener('storage', handleStorage);
       };
     }
   }, [sessionId, user]);
 
-  // Idle Timer Auto-Logout (handles awake idle, sleep/wake, and hidden tabs)
+  // Idle Timer Auto-Logout (0 background network calls when idle or hidden)
   useEffect(() => {
     if (!user) return;
     
     let throttleTimer: any = null;
+    let intervalId: any = null;
     let isLoggingOut = false;
     let lastServerSyncAt = Date.now();
 
@@ -107,15 +132,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
       const nowMs = Date.now();
-      if (sessionId && !document.hidden && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
+      const lastActive = parseInt(localStorage.getItem('packwell_last_active') || '0', 10);
+      const recentlyActive = lastActive > 0 && nowMs - lastActive < 5 * 60 * 1000;
+
+      // Sync to Supabase ONLY when tab is visible AND user actually interacted in the last 5 min
+      if (sessionId && !document.hidden && recentlyActive && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
         lastServerSyncAt = nowMs;
         updateSessionActivity(sessionId);
       }
     };
 
+    const startInterval = () => {
+      if (intervalId || document.hidden) return;
+      intervalId = setInterval(checkIdleAndSync, 30000);
+    };
+
+    const stopInterval = () => {
+      if (intervalId) {
+        clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.hidden) {
+        stopInterval();
+      } else {
         checkIdleAndSync();
+        startInterval();
       }
     };
     
@@ -123,8 +167,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     events.forEach(event => document.addEventListener(event, updateActivity, true));
     document.addEventListener('visibilitychange', handleVisibilityChange);
     
-    // Check every 30s locally for idle logout (0 network cost when idle or hidden)
-    const interval = setInterval(checkIdleAndSync, 30000);
+    // Start local idle check timer only while tab is visible
+    startInterval();
     
     // Only stamp initial activity if not already expired
     if (isSessionIdleExpired()) {
@@ -136,7 +180,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       events.forEach(event => document.removeEventListener(event, updateActivity, true));
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      clearInterval(interval);
+      stopInterval();
       if (throttleTimer) clearTimeout(throttleTimer);
     };
   }, [user, sessionId]);
