@@ -14,78 +14,128 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes of inactivity
+
+const isSessionIdleExpired = (): boolean => {
+  const lastActive = parseInt(localStorage.getItem('packwell_last_active') || '0', 10);
+  return lastActive > 0 && Date.now() - lastActive > IDLE_TIMEOUT_MS;
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AppUser | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Restore session on load
+    // Restore session on load only if it hasn't expired due to idle timeout
     const storedUser = localStorage.getItem('packwell_user');
     const storedSessionId = localStorage.getItem('packwell_session_id');
     
     if (storedUser && storedSessionId) {
-      try {
-        setUser(JSON.parse(storedUser));
-        setSessionId(storedSessionId);
-      } catch (e) {
-        console.error('Failed to restore session');
+      if (isSessionIdleExpired()) {
         localStorage.removeItem('packwell_user');
         localStorage.removeItem('packwell_session_id');
+        localStorage.removeItem('packwell_last_active');
+        void deleteSession(storedSessionId);
+      } else {
+        try {
+          setUser(JSON.parse(storedUser));
+          setSessionId(storedSessionId);
+        } catch (e) {
+          console.error('Failed to restore session');
+          localStorage.removeItem('packwell_user');
+          localStorage.removeItem('packwell_session_id');
+        }
       }
     }
     setIsLoading(false);
   }, []);
 
-  // Realtime Session Listener
+  // Realtime Session Listener & cross-tab logout sync
   useEffect(() => {
     if (sessionId && user) {
       const unsubscribe = listenToSession(sessionId, () => {
         // Session was deleted remotely
         logoutLocally();
       });
-      return () => unsubscribe();
+      const handleStorage = (e: StorageEvent) => {
+        if (e.key === 'packwell_session_id' && !e.newValue) {
+          logoutLocally();
+        }
+      };
+      window.addEventListener('storage', handleStorage);
+      return () => {
+        unsubscribe();
+        window.removeEventListener('storage', handleStorage);
+      };
     }
   }, [sessionId, user]);
 
-  // Idle Timer Auto-Logout
+  // Idle Timer Auto-Logout (handles awake idle, sleep/wake, and hidden tabs)
   useEffect(() => {
     if (!user) return;
     
     let throttleTimer: any = null;
+    let isLoggingOut = false;
+    let lastServerSyncAt = Date.now();
+
+    const triggerIdleLogout = () => {
+      if (isLoggingOut) return;
+      isLoggingOut = true;
+      void logout();
+    };
     
     const updateActivity = () => {
+      // Check expiry FIRST so mousemove after PC sleep cannot rescue an expired session
+      if (isSessionIdleExpired()) {
+        triggerIdleLogout();
+        return;
+      }
+
       if (throttleTimer) return;
       
       localStorage.setItem('packwell_last_active', Date.now().toString());
       
       throttleTimer = setTimeout(() => {
         throttleTimer = null;
-      }, 60000); // Throttle activity updates to max once per minute locally
+      }, 30000); // Throttle local timestamp writes to max once per 30s
     };
-    
-    const events = ['mousedown', 'mousemove', 'keypress', 'scroll', 'touchstart'];
-    events.forEach(event => document.addEventListener(event, updateActivity, true));
-    
-    // Check every minute locally for 60-min idle logout, but sync session heartbeat to Supabase at most every 5 mins
-    let lastServerSyncAt = Date.now();
-    const interval = setInterval(() => {
+
+    const checkIdleAndSync = () => {
+      if (isSessionIdleExpired()) {
+        triggerIdleLogout();
+        return;
+      }
       const nowMs = Date.now();
-      const lastActive = parseInt(localStorage.getItem('packwell_last_active') || '0', 10);
-      const isIdle = nowMs - lastActive > 60 * 60 * 1000; // 60 minutes
-      
-      if (isIdle) {
-        logout(); // Logs out on server and locally
-      } else if (sessionId && !document.hidden && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
+      if (sessionId && !document.hidden && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
         lastServerSyncAt = nowMs;
         updateSessionActivity(sessionId);
       }
-    }, 60000);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdleAndSync();
+      }
+    };
     
-    updateActivity(); // initial
+    const events = ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart'];
+    events.forEach(event => document.addEventListener(event, updateActivity, true));
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    
+    // Check every 30s locally for idle logout (0 network cost when idle or hidden)
+    const interval = setInterval(checkIdleAndSync, 30000);
+    
+    // Only stamp initial activity if not already expired
+    if (isSessionIdleExpired()) {
+      triggerIdleLogout();
+    } else if (!localStorage.getItem('packwell_last_active')) {
+      localStorage.setItem('packwell_last_active', Date.now().toString());
+    }
     
     return () => {
       events.forEach(event => document.removeEventListener(event, updateActivity, true));
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(interval);
       if (throttleTimer) clearTimeout(throttleTimer);
     };
