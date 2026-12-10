@@ -332,6 +332,37 @@ export const getFinishGoodTransactions = async (): Promise<FinishGoodTransaction
   return allData.map((row) => mapFinishGoodTransactionRow(row as unknown as FinishGoodTransactionRow));
 };
 
+export const getOutwardFreightTransactions = async (): Promise<FinishGoodTransaction[]> => {
+  let allData: any[] = [];
+  let from = 0;
+  const step = 1000;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('finish_good_transactions')
+      .select(FINISH_GOOD_TRANSACTION_SELECT_COLUMNS)
+      .eq('is_archived', false)
+      .eq('type', 'OUT')
+      .range(from, from + step - 1);
+
+    if (error) {
+      console.error('Error fetching outward freight transactions:', error);
+      throw error;
+    }
+
+    if (data && data.length > 0) {
+      allData = allData.concat(data);
+    }
+
+    if (!data || data.length < step) {
+      break;
+    }
+    from += step;
+  }
+
+  return allData.map((row) => mapFinishGoodTransactionRow(row as unknown as FinishGoodTransactionRow));
+};
+
 export const executeFinishGoodInwardTransaction = async (
   payloads: FinishGoodInwardPayload[],
   user: string

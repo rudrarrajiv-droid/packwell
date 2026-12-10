@@ -24,7 +24,7 @@ export function useConversionCost(selectedMonth?: string, options?: UseConversio
   const targetMonth = selectedMonth || currentMonth;
 
   const includeHistory = options?.includeHistory ?? false;
-  const includeMonthlyMetrics = options?.includeMonthlyMetrics ?? true;
+  const includeMonthlyMetrics = options?.includeMonthlyMetrics ?? false;
   const monthlyStaleTimeMs = options?.monthlyStaleTimeMs ?? 1000 * 60 * 15;
 
   const { data: standardInfo, isLoading: loadingStandard } = useQuery({

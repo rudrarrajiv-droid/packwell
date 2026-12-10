@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, CheckCircle2, CircleDashed, FileText, X, Edit, Printer, AlertTriangle, Layers, Play, Trash2, AlertCircle, Calculator, Users, Wrench } from 'lucide-react';
+import { Plus, Search, CheckCircle2, CircleDashed, FileText, X, Edit, Printer, AlertTriangle, Layers, Play, Trash2, AlertCircle, Calculator, Users, Wrench, ShieldCheck, ShieldX } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { cn } from '../lib/utils';
 import { getAllJobCards, getNextJobCardNumber, updateJobCard, executeJobCardTransaction, deleteJobCardSoft, parseJobCardSerial, formatJobCardDateSuffix } from '../lib/supabase/jobCardService';
@@ -78,8 +78,26 @@ export default function JobCards() {
   const [allocatingJobCard, setAllocatingJobCard] = useState<any>(null);
   const [issuingJobCard, setIssuingJobCard] = useState<any>(null);
   const [showValidationDialog, setShowValidationDialog] = useState(false);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   // Admin-only: Show deleted job cards toggle
   const [showDeleted, setShowDeleted] = useState(false);
+
+  const handleOversizeApproval = async (jcId: string, action: 'APPROVED' | 'REJECTED') => {
+    try {
+      setApprovingId(jcId + action);
+      const newStatus = action === 'APPROVED' ? 'PENDING' : 'CANCELLED';
+      await updateJobCard(jcId, {
+        status: newStatus,
+        approvalStatus: action,
+        approvalReviewedAt: new Date().toISOString(),
+      }, user?.name || 'System', { log: false, touchUpdatedBy: false });
+      queryClient.invalidateQueries({ queryKey: ['jobcards'] });
+    } catch (err: any) {
+      alert('Failed to process approval: ' + err.message);
+    } finally {
+      setApprovingId(null);
+    }
+  };
 
   // 3-way smart search state (Inputs)
   const [searchCustomer, setSearchCustomer] = useState('');
@@ -448,6 +466,28 @@ export default function JobCards() {
                           <span className="text-xs text-gray-400 italic">Number Retired</span>
                         ) : (
                         <div className="flex justify-end gap-2">
+                          {hasRole('ADMIN') && jc.status === 'PENDING APPROVAL' && (
+                            <>
+                              <button
+                                onClick={() => handleOversizeApproval(jc.id, 'APPROVED')}
+                                disabled={approvingId === jc.id + 'APPROVED'}
+                                className="px-2 py-1 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md transition-colors inline-flex items-center gap-1"
+                                title="Approve Oversize Reel Request"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                Approve
+                              </button>
+                              <button
+                                onClick={() => handleOversizeApproval(jc.id, 'REJECTED')}
+                                disabled={approvingId === jc.id + 'REJECTED'}
+                                className="px-2 py-1 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 rounded-md transition-colors inline-flex items-center gap-1"
+                                title="Reject Oversize Reel Request"
+                              >
+                                <ShieldX className="w-3.5 h-3.5" />
+                                Reject
+                              </button>
+                            </>
+                          )}
                           {jc.status === 'PENDING' && (
                             <button 
                               onClick={() => {

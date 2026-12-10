@@ -33,6 +33,22 @@ export const getRawMaterialTransactions = async (rawMaterialId?: string): Promis
   return (data || []).map(mapTransactionRow);
 };
 
+export const getOutwardRawMaterialTransactions = async (): Promise<RawMaterialTransaction[]> => {
+  const { data, error } = await supabase
+    .from('raw_material_transactions')
+    .select('*')
+    .or('type.eq.OUT,type.eq.ADJUSTMENT,reference_no.ilike.%Audit%')
+    .order('date', { ascending: false })
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    console.error('Error fetching outward RM transactions:', error);
+    throw error;
+  }
+
+  return (data || []).map(mapTransactionRow);
+};
+
 export const addRawMaterialTransaction = async (
   transaction: Omit<RawMaterialTransaction, 'id' | 'createdAt' | 'updatedAt' | 'remainingBalance'>,
   user: string

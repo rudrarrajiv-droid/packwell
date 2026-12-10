@@ -27,7 +27,9 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
-      staleTime: 1000 * 60 * 5, // 5 minutes cache
+      refetchOnReconnect: false,
+      staleTime: 1000 * 60 * 10, // 10 minutes cache
+      gcTime: 1000 * 60 * 60,    // Retain inactive query cache in memory for 60 minutes
     },
   },
 });
@@ -42,7 +44,7 @@ function App() {
             
             <Route path="/" element={<ProtectedRoute />}>
               <Route element={<AppLayout />}>
-                <Route index element={<Navigate to="/dashboard" replace />} />
+                <Route index element={<Navigate to="/purchase-orders" replace />} />
                 <Route path="dashboard" element={<Dashboard />} />
                 <Route path="plant-daily-mis" element={<PlantDailyMIS />} />
                 <Route path="planning" element={<Planning />} />
@@ -67,7 +69,7 @@ function App() {
                 {/* Fallbacks for old routes */}
                 <Route path="mr" element={<Navigate to="/profit-and-loss" replace />} />
                 <Route path="rm" element={<Navigate to="/raw-material" replace />} />
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                <Route path="*" element={<Navigate to="/purchase-orders" replace />} />
               </Route>
             </Route>
           </Routes>

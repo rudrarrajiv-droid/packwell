@@ -183,11 +183,13 @@ export default function PurchaseOrders() {
   const { data: customers = [] } = useQuery({
     queryKey: ['customers'],
     queryFn: () => getCustomers() as unknown as Promise<any[]>,
+    staleTime: 1000 * 60 * 30,
   });
 
   const { data: products = [] } = useQuery({
     queryKey: ['products'],
     queryFn: () => getProducts() as unknown as Promise<any[]>,
+    staleTime: 1000 * 60 * 30,
   });
 
   const { data: reels = [] } = useQuery({
@@ -483,7 +485,6 @@ export default function PurchaseOrders() {
         queryClient.invalidateQueries({ queryKey: ['deletedPurchaseOrders'] }),
         queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
         queryClient.invalidateQueries({ queryKey: ['reels'] }),
-        queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] }),
       ]);
       setPoToDeleteModal(null);
       setDeleteRemarksInput('');
@@ -1256,7 +1257,6 @@ export default function PurchaseOrders() {
             queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
             queryClient.invalidateQueries({ queryKey: ['jobcards'] });
             queryClient.invalidateQueries({ queryKey: ['reels'] });
-            queryClient.invalidateQueries({ queryKey: ['dashboard-jobcards'] });
 
             // Single-Pass Flow: Reel allocation already completed inside JobCardModal Step 2 -> go straight to Print / PDF preview
             if (createdJobCard) {

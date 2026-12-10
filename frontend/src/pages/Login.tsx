@@ -30,7 +30,7 @@ export default function Login() {
         const deviceInfo = navigator.userAgent;
         await createSession(user.id, sessionId, deviceInfo);
         login(user, sessionId);
-        navigate('/dashboard');
+        navigate('/purchase-orders');
       } catch (err) {
         console.error("Failed to create session:", err);
         setError('Failed to establish a secure session.');

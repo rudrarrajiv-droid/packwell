@@ -1,8 +1,8 @@
 import { supabase } from './supabase/config';
 import { logActivity } from './supabase/activityLogService';
-import { getReels, getReelTransactions } from './supabase/reelService';
-import { getFinishGoodTransactions } from './supabase/finishGoodService';
-import { getRawMaterials, getRawMaterialTransactions } from './supabase/rmService';
+import { getReels, getReelTransactionsInRange } from './supabase/reelService';
+import { getOutwardFreightTransactions } from './supabase/finishGoodService';
+import { getRawMaterials, getOutwardRawMaterialTransactions } from './supabase/rmService';
 import { getAttendanceByMonth, type AttendanceRecord } from './supabase/attendanceService';
 import { getEmployees } from './supabase/employeeService';
 import { hdpeMtrToKg } from './corrugationUtils';
@@ -552,16 +552,19 @@ export const computeMonthlyConversionMetrics = ({
 export const fetchMultiMonthConversionMetrics = async (
   months: string[]
 ): Promise<Record<string, MonthlyConversionMetrics>> => {
-  const uniqueMonths = Array.from(new Set(months.filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m))));
+  const uniqueMonths = Array.from(new Set(months.filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m)))).sort();
   if (uniqueMonths.length === 0) return {};
+
+  const minMonthStart = getSafeMonthBounds(uniqueMonths[0]).monthStart;
+  const maxMonthEnd = getSafeMonthBounds(uniqueMonths[uniqueMonths.length - 1]).monthEnd;
 
   const [reels, reelTxns, fgTransactions, rmList, rmTransactions, dbCategories, reports, employees, salaryVault, ...perMonthResults] =
     await Promise.all([
       getReels(),
-      getReelTransactions(),
-      getFinishGoodTransactions(),
+      getReelTransactionsInRange(minMonthStart, maxMonthEnd, ['OUTWARD', 'ALLOCATION']),
+      getOutwardFreightTransactions(),
       getRawMaterials(),
-      getRawMaterialTransactions(),
+      getOutwardRawMaterialTransactions(),
       getExpenseCategories(),
       getMonthlyReports(),
       getEmployees(false),

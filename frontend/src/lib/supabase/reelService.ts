@@ -419,6 +419,47 @@ export const getReelTransactions = async (): Promise<ReelTransaction[]> => {
   return allData.map((row) => mapReelTransactionRow(row as unknown as ReelTransactionRow));
 };
 
+export const getReelTransactionsInRange = async (
+  startDate: string,
+  endDate: string,
+  types?: ReelTransaction['type'][]
+): Promise<ReelTransaction[]> => {
+  let allData: any[] = [];
+  let from = 0;
+  const step = 1000;
+
+  while (true) {
+    let query = supabase
+      .from('reel_transactions')
+      .select(REEL_TRANSACTION_SELECT_COLUMNS)
+      .eq('is_archived', false)
+      .gte('transaction_date', startDate)
+      .lt('transaction_date', endDate);
+
+    if (types && types.length > 0) {
+      query = query.in('type', types);
+    }
+
+    const { data, error } = await query.range(from, from + step - 1);
+
+    if (error) {
+      console.error('Error fetching ranged reel transactions:', error);
+      throw error;
+    }
+
+    if (data && data.length > 0) {
+      allData = allData.concat(data);
+    }
+
+    if (!data || data.length < step) {
+      break;
+    }
+    from += step;
+  }
+
+  return allData.map((row) => mapReelTransactionRow(row as unknown as ReelTransactionRow));
+};
+
 export const getReelTransactionsByReelId = async (reelId: string): Promise<ReelTransaction[]> => {
   const { data, error } = await supabase
     .from('reel_transactions')

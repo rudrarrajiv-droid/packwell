@@ -76,7 +76,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       
       if (isIdle) {
         logout(); // Logs out on server and locally
-      } else if (sessionId && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
+      } else if (sessionId && !document.hidden && nowMs - lastServerSyncAt >= 5 * 60 * 1000) {
         lastServerSyncAt = nowMs;
         updateSessionActivity(sessionId);
       }

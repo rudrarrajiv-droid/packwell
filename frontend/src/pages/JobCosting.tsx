@@ -286,6 +286,7 @@ export default function JobCosting() {
   const { data: products = [] } = useQuery({
     queryKey: ['products'],
     queryFn: getProducts,
+    staleTime: 1000 * 60 * 30,
   });
 
   const { data: purchaseOrders = [] } = useQuery({
