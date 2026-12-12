@@ -619,59 +619,57 @@ export default function MR() {
     return allParties.filter(p => !visibleSaleParties.includes(p));
   }, [allParties, visibleSaleParties]);
 
-  // Sales totals (Scrap is shown in table but NOT added to Nett Sale as requested)
+  // Sales totals: NETT SALE uses strictly Tally Data (Main Sale) minus Credit Note.
+  // Party / Sister-concern rows and Scrap (Cash) displayed above are for reference/reconciliation only.
   const tallyDataWOGST = manualData['SALE:TALLY DATA:WOGST'] || 0;
   const tallyDataWGST = manualData['SALE:TALLY DATA:WGST'] || 0;
   const creditNoteWOGST = manualData['SALE:CREDIT NOTE:WOGST'] || 0;
   const creditNoteWGST = manualData['SALE:CREDIT NOTE:WGST'] || 0;
 
-  const totalPartySaleWOGST = allParties.reduce((sum, party) => sum + (manualData[`SALE:${party}:WOGST`] || 0), 0);
-  const totalPartySaleWGST = allParties.reduce((sum, party) => sum + (manualData[`SALE:${party}:WGST`] || 0), 0);
-
-  const netSaleWithoutGST = (totalPartySaleWOGST + tallyDataWOGST) - creditNoteWOGST;
-  const netSaleWithGST = (totalPartySaleWGST + tallyDataWGST) - creditNoteWGST;
+  const netSaleWithoutGST = tallyDataWOGST - creditNoteWOGST;
+  const netSaleWithGST = tallyDataWGST - creditNoteWGST;
 
   // 1. Kraft Paper Purchase:
   // Auto Without GST comes from Paper Inventory & Consumption Reconciliation (paperTotals.purAmt)
   // Auto With GST = Without GST + 18% GST
-  const autoKraftPurchaseWOGST = paperTotals.purAmt;
+  const autoKraftPurchaseWOGST = Math.round(paperTotals.purAmt);
   const autoKraftPurchaseWGST = Math.round(autoKraftPurchaseWOGST * 1.18);
 
   const kraftPurchaseWOGST = manualData['PURCHASE:KRAFT_PAPER:WOGST'] !== undefined
-    ? Number(manualData['PURCHASE:KRAFT_PAPER:WOGST'])
+    ? Math.round(Number(manualData['PURCHASE:KRAFT_PAPER:WOGST']) || 0)
     : autoKraftPurchaseWOGST;
 
   const kraftPurchaseWGST = manualData['PURCHASE:KRAFT_PAPER:WGST'] !== undefined
-    ? Number(manualData['PURCHASE:KRAFT_PAPER:WGST'])
+    ? Math.round(Number(manualData['PURCHASE:KRAFT_PAPER:WGST']) || 0)
     : (manualData['PURCHASE:KRAFT_PAPER:WOGST'] !== undefined
-        ? Math.round(Number(manualData['PURCHASE:KRAFT_PAPER:WOGST']) * 1.18)
+        ? Math.round((Number(manualData['PURCHASE:KRAFT_PAPER:WOGST']) || 0) * 1.18)
         : autoKraftPurchaseWGST);
   
   // 2. Other Consumable Goods Purchase:
   // Auto Without GST comes from Raw Material inward transactions
   // Auto With GST = Without GST + 18% GST
-  const autoConsumablePurchaseWOGST = autoRawMaterialPurchase;
+  const autoConsumablePurchaseWOGST = Math.round(autoRawMaterialPurchase);
   const autoConsumablePurchaseWGST = Math.round(autoConsumablePurchaseWOGST * 1.18);
 
   const consumablePurchaseWOGST = manualData['PURCHASE:CONSUMABLES:WOGST'] !== undefined
-    ? Number(manualData['PURCHASE:CONSUMABLES:WOGST'])
+    ? Math.round(Number(manualData['PURCHASE:CONSUMABLES:WOGST']) || 0)
     : autoConsumablePurchaseWOGST;
 
   const consumablePurchaseWGST = manualData['PURCHASE:CONSUMABLES:WGST'] !== undefined
-    ? Number(manualData['PURCHASE:CONSUMABLES:WGST'])
+    ? Math.round(Number(manualData['PURCHASE:CONSUMABLES:WGST']) || 0)
     : (manualData['PURCHASE:CONSUMABLES:WOGST'] !== undefined
-        ? Math.round(Number(manualData['PURCHASE:CONSUMABLES:WOGST']) * 1.18)
+        ? Math.round((Number(manualData['PURCHASE:CONSUMABLES:WOGST']) || 0) * 1.18)
         : autoConsumablePurchaseWGST);
 
-  const legacyCurrentMonthPurchaseWOGST = manualData['PURCHASE:CURRENT_MONTH:WOGST'] || 0;
-  const legacyCurrentMonthPurchaseWGST = manualData['PURCHASE:CURRENT_MONTH:WGST'] || 0;
+  const legacyCurrentMonthPurchaseWOGST = Math.round(Number(manualData['PURCHASE:CURRENT_MONTH:WOGST']) || 0);
+  const legacyCurrentMonthPurchaseWGST = Math.round(Number(manualData['PURCHASE:CURRENT_MONTH:WGST']) || 0);
 
   const currentMonthPurchaseWOGST = (kraftPurchaseWOGST + consumablePurchaseWOGST) > 0 
-    ? (kraftPurchaseWOGST + consumablePurchaseWOGST) 
+    ? Math.round(kraftPurchaseWOGST + consumablePurchaseWOGST)
     : legacyCurrentMonthPurchaseWOGST;
 
   const currentMonthPurchaseWGST = (kraftPurchaseWGST + consumablePurchaseWGST) > 0
-    ? (kraftPurchaseWGST + consumablePurchaseWGST)
+    ? Math.round(kraftPurchaseWGST + consumablePurchaseWGST)
     : legacyCurrentMonthPurchaseWGST;
 
   // Paper Used:
@@ -1788,7 +1786,12 @@ export default function MR() {
 
                     {/* NETT SALE FINAL ROW */}
                     <tr className="bg-gradient-to-r from-blue-900 to-indigo-900 text-white font-black text-sm print:bg-slate-200 print:text-slate-900 print:text-xs">
-                      <td className="px-4 py-3 uppercase tracking-wider text-xs text-blue-200 print:text-slate-900 print:py-1">NETT SALE</td>
+                      <td className="px-4 py-3 uppercase tracking-wider text-xs text-blue-200 print:text-slate-900 print:py-1">
+                        <div>NETT SALE</div>
+                        <div className="text-[9px] font-medium normal-case tracking-normal text-blue-300/80 print:hidden">
+                          Tally Data - Credit Note
+                        </div>
+                      </td>
                       <td className="px-4 py-3 text-right print:py-1">₹ {formatINR(netSaleWithoutGST)}</td>
                       <td className="px-4 py-3 text-right text-emerald-400 print:text-slate-900 print:py-1">₹ {formatINR(netSaleWithGST)}</td>
                     </tr>
@@ -1857,7 +1860,7 @@ export default function MR() {
                         <input
                           type="number"
                           placeholder={String(autoKraftPurchaseWOGST)}
-                          value={manualData['PURCHASE:KRAFT_PAPER:WOGST'] !== undefined ? manualData['PURCHASE:KRAFT_PAPER:WOGST'] : (kraftPurchaseWOGST || '')}
+                          value={manualData['PURCHASE:KRAFT_PAPER:WOGST'] !== undefined ? Math.round(Number(manualData['PURCHASE:KRAFT_PAPER:WOGST']) || 0) : (kraftPurchaseWOGST || '')}
                           onChange={(e) => {
                             const val = e.target.value;
                             handleManualChange('PURCHASE:KRAFT_PAPER:WOGST', val);
@@ -1914,7 +1917,7 @@ export default function MR() {
                         <input
                           type="number"
                           placeholder={String(autoConsumablePurchaseWOGST)}
-                          value={manualData['PURCHASE:CONSUMABLES:WOGST'] !== undefined ? manualData['PURCHASE:CONSUMABLES:WOGST'] : (consumablePurchaseWOGST || '')}
+                          value={manualData['PURCHASE:CONSUMABLES:WOGST'] !== undefined ? Math.round(Number(manualData['PURCHASE:CONSUMABLES:WOGST']) || 0) : (consumablePurchaseWOGST || '')}
                           onChange={(e) => {
                             const val = e.target.value;
                             handleManualChange('PURCHASE:CONSUMABLES:WOGST', val);
