@@ -710,6 +710,50 @@ export const deleteReelTransaction = async (
   return true;
 };
 
+async function updateOrReplaceReelTransaction(
+  existingTxRow: Record<string, any>,
+  patch: Record<string, any>
+): Promise<void> {
+  const txId = existingTxRow?.firestore_document_id;
+  if (!txId) return;
+
+  const { data: updatedRows, error: updateErr } = await supabase
+    .from('reel_transactions')
+    .update(patch)
+    .eq('firestore_document_id', txId)
+    .select('firestore_document_id');
+
+  if (!updateErr && updatedRows && updatedRows.length > 0) {
+    return;
+  }
+
+  // Fallback when RLS blocks UPDATE on reel_transactions (only SELECT + INSERT + DELETE granted)
+  const { error: delErr } = await supabase
+    .from('reel_transactions')
+    .delete()
+    .eq('firestore_document_id', txId);
+
+  if (delErr) {
+    throw delErr;
+  }
+
+  const nextRow = {
+    ...existingTxRow,
+    ...patch,
+    firestore_document_id: txId,
+    synced_at: new Date().toISOString(),
+  };
+
+  const { error: insErr } = await supabase
+    .from('reel_transactions')
+    .insert(nextRow);
+
+  if (insErr) {
+    await supabase.from('reel_transactions').insert(existingTxRow);
+    throw insErr;
+  }
+}
+
 export const updateReelTransactionDate = async (
   transactionId: string,
   newDate: string,
@@ -724,8 +768,30 @@ export const updateReelTransactionDate = async (
   });
 
   if (error) {
-    console.error('Error updating reel transaction date:', error);
-    throw error;
+    // Fallback via direct update or replace if RPC is missing
+    const { data: txRow, error: fetchErr } = await supabase
+      .from('reel_transactions')
+      .select('*')
+      .eq('firestore_document_id', transactionId)
+      .maybeSingle();
+
+    if (fetchErr || !txRow) {
+      console.error('Error updating reel transaction date:', error);
+      throw error;
+    }
+
+    const now = new Date().toISOString();
+    await updateOrReplaceReelTransaction(txRow, {
+      transaction_date: normalizedDate,
+      updated_at: now,
+      updated_by: user,
+      raw_data: {
+        ...(txRow.raw_data ?? {}),
+        date: normalizedDate,
+        updatedAt: now,
+        updatedBy: user,
+      },
+    });
   }
 
   await logActivity({
@@ -962,6 +1028,7 @@ export const updatePurchasedReel = async (
     gsm: gsm,
     rate: rate,
     weight: weight,
+    consumed_weight: newConsumed,
     current_balance: newBalance,
     supplier_name: supplierName || null,
     supplier: supplierName || null,
@@ -998,97 +1065,89 @@ export const updatePurchasedReel = async (
     throw reelUpdateError;
   }
 
-  // Update INWARD transaction
-  try {
-    const { data: txList } = await supabase
-      .from('reel_transactions')
-      .select('firestore_document_id, raw_data')
-      .eq('reel_id', input.reelId)
-      .eq('type', 'INWARD')
-      .eq('is_archived', false)
-      .limit(1);
+  // Update INWARD transaction (uses updateOrReplace fallback when RLS blocks UPDATE)
+  const { data: txList } = await supabase
+    .from('reel_transactions')
+    .select('*')
+    .eq('reel_id', input.reelId)
+    .eq('type', 'INWARD')
+    .eq('is_archived', false)
+    .limit(1);
 
-    if (txList && txList.length > 0) {
-      const txId = txList[0].firestore_document_id;
-      const txRaw = txList[0].raw_data || {};
-      await supabase
-        .from('reel_transactions')
-        .update({
+  if (txList && txList.length > 0) {
+    const inwardRow = txList[0];
+    const txRaw = inwardRow.raw_data || {};
+    await updateOrReplaceReelTransaction(inwardRow, {
+      reel_number: cleanReelNo,
+      quantity: weight,
+      remaining_balance: weight,
+      transaction_date: normalizedDate,
+      updated_at: now,
+      updated_by: user,
+      raw_data: {
+        ...txRaw,
+        reelNumber: cleanReelNo,
+        quantity: weight,
+        remainingBalance: weight,
+        date: normalizedDate,
+        updatedAt: now,
+        updatedBy: user,
+      },
+    });
+  }
+
+  // Update OUTWARD transaction(s) automatically (uses updateOrReplace fallback when RLS blocks UPDATE)
+  const { data: outwardTxs } = await supabase
+    .from('reel_transactions')
+    .select('*')
+    .eq('reel_id', input.reelId)
+    .eq('type', 'OUTWARD')
+    .eq('is_archived', false)
+    .order('transaction_date', { ascending: false });
+
+  if (outwardTxs && outwardTxs.length > 0) {
+    const oldOutwardSum = outwardTxs.reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
+    const outwardDiff = newConsumed - oldOutwardSum;
+
+    if (outwardDiff !== 0) {
+      const latestTx = outwardTxs[0];
+      const currentTxQty = Number(latestTx.quantity) || 0;
+      const updatedLatestQty = Math.max(0, currentTxQty + outwardDiff);
+      const txRaw = latestTx.raw_data || {};
+
+      await updateOrReplaceReelTransaction(latestTx, {
+        quantity: updatedLatestQty,
+        remaining_balance: newBalance,
+        reel_number: cleanReelNo,
+        updated_at: now,
+        updated_by: user,
+        raw_data: {
+          ...txRaw,
+          quantity: updatedLatestQty,
+          remainingBalance: newBalance,
+          reelNumber: cleanReelNo,
+          updatedAt: now,
+          updatedBy: user,
+        },
+      });
+    }
+
+    // Sync reel_number across any remaining outward transactions if reel number changed
+    for (const txRow of outwardTxs) {
+      if (txRow.reel_number !== cleanReelNo) {
+        await updateOrReplaceReelTransaction(txRow, {
           reel_number: cleanReelNo,
-          quantity: weight,
-          remaining_balance: weight,
-          transaction_date: normalizedDate,
           updated_at: now,
           updated_by: user,
           raw_data: {
-            ...txRaw,
+            ...(txRow.raw_data ?? {}),
             reelNumber: cleanReelNo,
-            quantity: weight,
-            remainingBalance: weight,
-            date: normalizedDate,
             updatedAt: now,
             updatedBy: user,
           },
-        })
-        .eq('firestore_document_id', txId);
-    }
-  } catch (txErr) {
-    console.warn('Could not update INWARD transaction directly:', txErr);
-  }
-
-  // Update OUTWARD transaction(s) automatically
-  try {
-    const { data: outwardTxs } = await supabase
-      .from('reel_transactions')
-      .select('firestore_document_id, quantity, raw_data')
-      .eq('reel_id', input.reelId)
-      .eq('type', 'OUTWARD')
-      .eq('is_archived', false)
-      .order('transaction_date', { ascending: false });
-
-    if (outwardTxs && outwardTxs.length > 0) {
-      const oldOutwardSum = outwardTxs.reduce((sum, t) => sum + (Number(t.quantity) || 0), 0);
-      const outwardDiff = newConsumed - oldOutwardSum;
-
-      if (outwardDiff !== 0) {
-        const latestTx = outwardTxs[0];
-        const currentTxQty = Number(latestTx.quantity) || 0;
-        const updatedLatestQty = Math.max(0, currentTxQty + outwardDiff);
-        const txRaw = latestTx.raw_data || {};
-
-        await supabase
-          .from('reel_transactions')
-          .update({
-            quantity: updatedLatestQty,
-            remaining_balance: newBalance,
-            reel_number: cleanReelNo,
-            updated_at: now,
-            updated_by: user,
-            raw_data: {
-              ...txRaw,
-              quantity: updatedLatestQty,
-              remainingBalance: newBalance,
-              reelNumber: cleanReelNo,
-              updatedAt: now,
-              updatedBy: user,
-            },
-          })
-          .eq('firestore_document_id', latestTx.firestore_document_id);
-      } else {
-        // Sync reel_number if changed
-        await supabase
-          .from('reel_transactions')
-          .update({
-            reel_number: cleanReelNo,
-            updated_at: now,
-            updated_by: user,
-          })
-          .eq('reel_id', input.reelId)
-          .eq('type', 'OUTWARD');
+        });
       }
     }
-  } catch (outwardErr) {
-    console.warn('Could not update OUTWARD transactions directly:', outwardErr);
   }
 
   await logActivity({

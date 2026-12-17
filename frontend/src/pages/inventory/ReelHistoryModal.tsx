@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X, History, FilterX, ArrowDownToLine, ArrowUpFromLine, Receipt, Trash2, CalendarDays, Check, XCircle, Edit2 } from 'lucide-react';
 import { getReelTransactionsByReelId, deleteReelTransaction, updateReelTransactionDate } from '../../lib/supabase/reelService';
+import { clearMonthlyConversionCache } from '../../lib/conversionCostService';
 import { useAuth } from '../../contexts/AuthContext';
 import EditReelModal from './EditReelModal';
 
@@ -16,6 +17,7 @@ interface ReelHistoryModalProps {
 
 export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }: ReelHistoryModalProps) {
   const { user, hasRole } = useAuth();
+  const queryClient = useQueryClient();
   const [isDeleting, setIsDeleting] = useState<string | null>(null);
   const [editingDateTx, setEditingDateTx] = useState<string | null>(null);
   const [newDateValue, setNewDateValue] = useState('');
@@ -32,6 +34,15 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
   // Selection State
   const [selectedReel, setSelectedReel] = useState<any | null>(initialSelectedReel || null);
   const [showEmptyReels, setShowEmptyReels] = useState<boolean>(initialSelectedReel ? Number(initialSelectedReel.currentBalance) <= 0 : false);
+
+  // Keep selectedReel synced whenever parent reels array refreshes
+  useEffect(() => {
+    if (!selectedReel?.id) return;
+    const latest = reels.find((r) => r.id === selectedReel.id);
+    if (latest && latest !== selectedReel) {
+      setSelectedReel(latest);
+    }
+  }, [reels, selectedReel]);
 
   // Derived filtered reels
   const filteredReels = useMemo(() => {
@@ -96,14 +107,26 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
 
   const sortedTransactions = [...transactions].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
+  const syncAllReelCaches = async () => {
+    clearMonthlyConversionCache();
+    await Promise.all([
+      refetch(),
+      queryClient.invalidateQueries({ queryKey: ['reels'] }),
+      queryClient.invalidateQueries({ queryKey: ['reelTransactions'] }),
+      queryClient.invalidateQueries({ queryKey: ['mrReport'] }),
+      queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] }),
+      queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-frozen-reels'] }),
+      queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
+    ]);
+  };
+
   const handleDelete = async (tx: any) => {
     if (!window.confirm('Are you sure you want to delete this transaction? This will reverse the reel balance mathematically.')) return;
     try {
       setIsDeleting(tx.id);
       await deleteReelTransaction(tx.id, tx.reelId, tx.type, Number(tx.quantity), user?.name || 'System');
-      refetch();
-      // It might be nice to refresh reels too, but they are passed in as props.
-      // We can just trust the transaction goes away.
+      await syncAllReelCaches();
     } catch (error) {
       alert('Failed to delete transaction. See console.');
       console.error(error);
@@ -117,7 +140,7 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
     try {
       await updateReelTransactionDate(tx.id, newDateValue, user?.name || 'System');
       setEditingDateTx(null);
-      refetch();
+      await syncAllReelCaches();
     } catch (error) {
       alert('Failed to update date. See console.');
       console.error(error);
@@ -451,9 +474,9 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
         <EditReelModal
           reel={editingReel}
           onClose={() => setEditingReel(null)}
-          onSuccess={() => {
+          onSuccess={async () => {
             setEditingReel(null);
-            refetch();
+            await syncAllReelCaches();
           }}
         />
       )}

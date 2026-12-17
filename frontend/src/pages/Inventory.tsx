@@ -21,6 +21,7 @@ import ReelAuditHistoryModal from './inventory/ReelAuditHistoryModal';
 import MonthlySummaryDetailModal from './inventory/MonthlySummaryDetailModal';
 import { ClipboardCheck } from 'lucide-react';
 import { hdpeMtrToKg } from '../lib/corrugationUtils';
+import { clearMonthlyConversionCache } from '../lib/conversionCostService';
 
 export default function Inventory() {
   const { user, hasRole } = useAuth();
@@ -1782,10 +1783,19 @@ export default function Inventory() {
         <EditReelModal
           reel={editingReel}
           onClose={() => setEditingReel(null)}
-          onSuccess={() => {
+          onSuccess={async () => {
             setEditingReel(null);
-            refetch();
-            refetchTx();
+            clearMonthlyConversionCache();
+            await Promise.all([
+              refetch(),
+              refetchTx(),
+              queryClient.invalidateQueries({ queryKey: ['reelTransactions'] }),
+              queryClient.invalidateQueries({ queryKey: ['mrReport'] }),
+              queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] }),
+              queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] }),
+              queryClient.invalidateQueries({ queryKey: ['dashboard-frozen-reels'] }),
+              queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
+            ]);
           }}
         />
       )}
