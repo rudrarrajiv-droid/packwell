@@ -49,32 +49,206 @@ export const getOutwardRawMaterialTransactions = async (): Promise<RawMaterialTr
   return (data || []).map(mapTransactionRow);
 };
 
+const roundQty = (val: number): number => Math.round((Number(val) || 0) * 10000) / 10000;
+
+const isAuditReference = (ref?: string | null): boolean => {
+  const lower = (ref || '').toLowerCase();
+  return lower.includes('[audit adjustment]') || lower.includes('audit');
+};
+
+const getMonthEndDate = (yearMonth: string): string => {
+  const [yStr, mStr] = yearMonth.split('-');
+  const y = parseInt(yStr, 10);
+  const m = parseInt(mStr, 10);
+  if (!y || !m) return `${yearMonth}-28`;
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${yearMonth}-${String(lastDay).padStart(2, '0')}`;
+};
+
+const sortTransactionsChronologically = (txs: any[]) => {
+  return [...txs].sort((a, b) => {
+    const dateA = String(a.date || '').split('T')[0];
+    const dateB = String(b.date || '').split('T')[0];
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+    const auditA = isAuditReference(a.reference_no) ? 1 : 0;
+    const auditB = isAuditReference(b.reference_no) ? 1 : 0;
+    if (auditA !== auditB) return auditA - auditB;
+    const crA = String(a.created_at || '');
+    const crB = String(b.created_at || '');
+    if (crA !== crB) return crA.localeCompare(crB);
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+};
+
+/**
+ * Recomputes remaining_balance chronologically for every transaction of a raw material,
+ * optionally reconciling an audited month to preserve (or set) its audited physical closing stock.
+ */
+export const recomputeRawMaterialLedger = async (
+  rawMaterialId: string,
+  user: string,
+  options?: {
+    preserveAuditMonth?: string; // If a non-audit tx changed in an already-audited YYYY-MM, keep its audited closing
+    explicitAudit?: {
+      month: string;
+      auditedStock: number;
+      date: string;
+      reason?: string;
+    };
+  }
+): Promise<{ difference: number }> => {
+  const { data: rmData, error: rmError } = await supabase
+    .from('raw_materials')
+    .select('opening_qty, closing_balance, in_qty, out_qty')
+    .eq('id', rawMaterialId)
+    .single();
+  if (rmError) throw rmError;
+
+  const { data: allTxsRaw, error: txFetchErr } = await supabase
+    .from('raw_material_transactions')
+    .select('*')
+    .eq('raw_material_id', rawMaterialId);
+  if (txFetchErr) throw txFetchErr;
+
+  let txs = sortTransactionsChronologically(allTxsRaw || []);
+  const openingQty = Number(rmData.opening_qty) || 0;
+  let computedDiff = 0;
+
+  // Determine which month's audit should be reconciled (explicit audit OR preserving existing month audit)
+  const targetAuditMonth = options?.explicitAudit?.month || options?.preserveAuditMonth;
+  if (targetAuditMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(targetAuditMonth)) {
+    const monthAudits = txs.filter(
+      (t) => String(t.date || '').startsWith(targetAuditMonth) && isAuditReference(t.reference_no)
+    );
+
+    let targetAuditedClosing: number | null = null;
+    let targetAuditDate = options?.explicitAudit?.date || getMonthEndDate(targetAuditMonth);
+    let reasonText = options?.explicitAudit?.reason || 'Physical Stock Audit Count';
+
+    if (options?.explicitAudit) {
+      targetAuditedClosing = options.explicitAudit.auditedStock;
+    } else if (monthAudits.length > 0) {
+      const latestAudit = monthAudits[monthAudits.length - 1];
+      targetAuditedClosing = Number(latestAudit.remaining_balance);
+      targetAuditDate = String(latestAudit.date || targetAuditDate).split('T')[0];
+      const existingRef = String(latestAudit.reference_no || '');
+      if (existingRef.includes('Bulk Physical Audit')) {
+        reasonText = 'Bulk Physical Audit';
+      }
+    }
+
+    if (targetAuditedClosing !== null && !isNaN(targetAuditedClosing)) {
+      // Book balance at end of targetAuditMonth = opening + all prior months net + targetAuditMonth non-audit net
+      let bookAtMonthEnd = openingQty;
+      for (const t of txs) {
+        const d = String(t.date || '').split('T')[0];
+        const m = d.slice(0, 7);
+        const qty = Number(t.quantity) || 0;
+        const signed = t.type === 'OUT' ? -qty : qty;
+
+        if (m < targetAuditMonth) {
+          bookAtMonthEnd = roundQty(bookAtMonthEnd + signed);
+        } else if (m === targetAuditMonth && !isAuditReference(t.reference_no)) {
+          bookAtMonthEnd = roundQty(bookAtMonthEnd + signed);
+        }
+      }
+
+      computedDiff = roundQty(targetAuditedClosing - bookAtMonthEnd);
+      const dbType = computedDiff >= 0 ? 'IN' : 'OUT';
+      const absDiff = roundQty(Math.abs(computedDiff));
+      const refNote = `[AUDIT ADJUSTMENT] ${reasonText} (Diff: ${computedDiff >= 0 ? '+' : ''}${computedDiff.toFixed(2)})`;
+
+      if (monthAudits.length > 0) {
+        const primaryAudit = monthAudits[monthAudits.length - 1];
+        const duplicateIds = monthAudits.slice(0, -1).map((a) => a.id);
+        if (duplicateIds.length > 0) {
+          const { error: delDupErr } = await supabase
+            .from('raw_material_transactions')
+            .delete()
+            .in('id', duplicateIds);
+          if (delDupErr) throw delDupErr;
+        }
+
+        const { error: updAuditErr } = await supabase
+          .from('raw_material_transactions')
+          .update({
+            type: dbType,
+            quantity: absDiff,
+            remaining_balance: roundQty(targetAuditedClosing),
+            date: targetAuditDate,
+            reference_no: refNote,
+            updated_by: user,
+          })
+          .eq('id', primaryAudit.id);
+        if (updAuditErr) throw updAuditErr;
+      } else {
+        const { error: insAuditErr } = await supabase
+          .from('raw_material_transactions')
+          .insert({
+            raw_material_id: rawMaterialId,
+            type: dbType,
+            quantity: absDiff,
+            remaining_balance: roundQty(targetAuditedClosing),
+            date: targetAuditDate,
+            reference_no: refNote,
+            performed_by: user,
+            created_by: user,
+            updated_by: user,
+          });
+        if (insAuditErr) throw insAuditErr;
+      }
+
+      // Reload after modifying audit rows
+      const { data: refreshed, error: refErr } = await supabase
+        .from('raw_material_transactions')
+        .select('*')
+        .eq('raw_material_id', rawMaterialId);
+      if (refErr) throw refErr;
+      txs = sortTransactionsChronologically(refreshed || []);
+    }
+  }
+
+  // Recompute chronological running balances and totals forward from opening_qty
+  let runningBal = roundQty(openingQty);
+  let totalIn = 0;
+  let totalOut = 0;
+
+  for (const t of txs) {
+    const qty = Number(t.quantity) || 0;
+    if (t.type === 'OUT') {
+      totalOut = roundQty(totalOut + qty);
+      runningBal = roundQty(runningBal - qty);
+    } else {
+      totalIn = roundQty(totalIn + qty);
+      runningBal = roundQty(runningBal + qty);
+    }
+
+    if (Math.abs((Number(t.remaining_balance) || 0) - runningBal) > 0.0001) {
+      await supabase
+        .from('raw_material_transactions')
+        .update({ remaining_balance: runningBal })
+        .eq('id', t.id);
+    }
+  }
+
+  const { error: updRmErr } = await supabase
+    .from('raw_materials')
+    .update({
+      in_qty: totalIn,
+      out_qty: totalOut,
+      closing_balance: runningBal,
+      updated_by: user,
+    })
+    .eq('id', rawMaterialId);
+  if (updRmErr) throw updRmErr;
+
+  return { difference: computedDiff };
+};
+
 export const addRawMaterialTransaction = async (
   transaction: Omit<RawMaterialTransaction, 'id' | 'createdAt' | 'updatedAt' | 'remainingBalance'>,
   user: string
 ): Promise<void> => {
-  // 1. Fetch current balance
-  const { data: rmData, error: rmError } = await supabase
-    .from('raw_materials')
-    .select('closing_balance, in_qty, out_qty, rate')
-    .eq('id', transaction.rawMaterialId)
-    .single();
-
-  if (rmError) throw rmError;
-
-  const currentBal = Number(rmData.closing_balance) || 0;
-  const currentIn = Number(rmData.in_qty) || 0;
-  const currentOut = Number(rmData.out_qty) || 0;
-
-  // 2. Calculate new balance
-  const isOut = transaction.type === 'OUT';
-  const remainingBalance = isOut 
-    ? currentBal - transaction.quantity 
-    : currentBal + transaction.quantity;
-
-  const newIn = !isOut ? currentIn + transaction.quantity : currentIn;
-  const newOut = isOut ? currentOut + transaction.quantity : currentOut;
-
   // Format reference with supplier & rate if provided
   let refText = transaction.referenceNo || '';
   if (transaction.supplierName) {
@@ -87,14 +261,14 @@ export const addRawMaterialTransaction = async (
     refText = refText ? `${refText} - ${transaction.remarks}` : transaction.remarks;
   }
 
-  // 3. Insert Transaction (Use IN/OUT for safe DB check constraints, but tagged reference for adjustment)
+  // Insert Transaction (Use IN/OUT for safe DB check constraints)
   const dbType = transaction.type === 'OUT' ? 'OUT' : 'IN';
 
   const { error: txError } = await supabase.from('raw_material_transactions').insert({
     raw_material_id: transaction.rawMaterialId,
     type: dbType,
     quantity: transaction.quantity,
-    remaining_balance: remainingBalance,
+    remaining_balance: 0,
     date: transaction.date,
     reference_no: refText || undefined,
     performed_by: user,
@@ -104,24 +278,19 @@ export const addRawMaterialTransaction = async (
 
   if (txError) throw txError;
 
-  // 4. Update Main Record (also update rate if new rate is provided in IN transaction)
-  const updatePayload: any = { 
-    closing_balance: remainingBalance,
-    in_qty: newIn,
-    out_qty: newOut,
-    updated_by: user
-  };
-
+  // Update rate if new rate is provided in IN transaction
   if (transaction.type === 'IN' && transaction.rate && transaction.rate > 0) {
-    updatePayload.rate = transaction.rate;
+    const { error: rateErr } = await supabase
+      .from('raw_materials')
+      .update({ rate: transaction.rate, updated_by: user })
+      .eq('id', transaction.rawMaterialId);
+    if (rateErr) throw rateErr;
   }
 
-  const { error: updateError } = await supabase
-    .from('raw_materials')
-    .update(updatePayload)
-    .eq('id', transaction.rawMaterialId);
-
-  if (updateError) throw updateError;
+  const txMonth = String(transaction.date || '').slice(0, 7);
+  await recomputeRawMaterialLedger(transaction.rawMaterialId, user, {
+    preserveAuditMonth: /^\d{4}-(0[1-9]|1[0-2])$/.test(txMonth) ? txMonth : undefined,
+  });
 
   await logActivity({
     user,
@@ -144,62 +313,26 @@ export const adjustRawMaterialStock = async ({
   date: string;
   user: string;
 }): Promise<{ difference: number }> => {
-  // 1. Fetch current balance
   const { data: rmData, error: rmError } = await supabase
     .from('raw_materials')
-    .select('name, closing_balance, in_qty, out_qty')
+    .select('name')
     .eq('id', rawMaterialId)
     .single();
-
   if (rmError) throw rmError;
 
-  const currentBal = Number(rmData.closing_balance) || 0;
-  const currentIn = Number(rmData.in_qty) || 0;
-  const currentOut = Number(rmData.out_qty) || 0;
-  const difference = auditedStock - currentBal;
-
-  const refNote = `[AUDIT ADJUSTMENT] ${reason || 'Physical Count Match'} (Diff: ${difference >= 0 ? '+' : ''}${difference.toFixed(2)})`;
-
-  // 2. Insert transaction
-  const isSurplus = difference >= 0;
-  const dbType = isSurplus ? 'IN' : 'OUT';
-  const qty = Math.abs(difference);
-
-  const { error: txError } = await supabase.from('raw_material_transactions').insert({
-    raw_material_id: rawMaterialId,
-    type: dbType,
-    quantity: qty,
-    remaining_balance: auditedStock,
-    date,
-    reference_no: refNote,
-    performed_by: user,
-    created_by: user,
-    updated_by: user
+  const targetMonth = String(date || '').slice(0, 7);
+  const { difference } = await recomputeRawMaterialLedger(rawMaterialId, user, {
+    explicitAudit: {
+      month: targetMonth,
+      auditedStock: roundQty(auditedStock),
+      date,
+      reason: reason || 'Physical Stock Audit Count',
+    },
   });
-
-  if (txError) throw txError;
-
-  // 3. Update raw materials table
-  const updatePayload: any = {
-    closing_balance: auditedStock,
-    updated_by: user
-  };
-  if (isSurplus) {
-    updatePayload.in_qty = currentIn + qty;
-  } else {
-    updatePayload.out_qty = currentOut + qty;
-  }
-
-  const { error: updateError } = await supabase
-    .from('raw_materials')
-    .update(updatePayload)
-    .eq('id', rawMaterialId);
-
-  if (updateError) throw updateError;
 
   await logActivity({
     user,
-    action: `Audited stock adjustment for RM ${rmData.name}: Diff ${difference >= 0 ? '+' : ''}${difference} -> New Balance: ${auditedStock}`,
+    action: `Audited stock adjustment for RM ${rmData.name} (${targetMonth}): Diff ${difference >= 0 ? '+' : ''}${difference} -> Month Closing: ${auditedStock}`,
     entity: 'raw_materials',
     referenceId: rawMaterialId,
   });
@@ -353,7 +486,6 @@ export const updateRawMaterialTransaction = async (
   // Handle quantity change
   const oldQty = Number(existingTx.quantity) || 0;
   const newQty = updatedData.quantity !== undefined ? updatedData.quantity : oldQty;
-  const qtyDiff = newQty - oldQty;
 
   const updatePayload: any = {
     date: updatedData.date || existingTx.date,
@@ -369,38 +501,21 @@ export const updateRawMaterialTransaction = async (
 
   if (updateErr) throw updateErr;
 
-  // If quantity changed, update the raw material balances
-  if (qtyDiff !== 0) {
-    const { data: rmData, error: rmError } = await supabase
-      .from('raw_materials')
-      .select('closing_balance, in_qty, out_qty')
-      .eq('id', existingTx.raw_material_id)
-      .single();
+  const oldMonth = String(existingTx.date || '').slice(0, 7);
+  const newMonth = String(updatePayload.date || '').slice(0, 7);
+  const monthToReconcile = !isAuditReference(existingTx.reference_no) && /^\d{4}-(0[1-9]|1[0-2])$/.test(newMonth)
+    ? newMonth
+    : undefined;
 
-    if (!rmError && rmData) {
-      let newIn = Number(rmData.in_qty) || 0;
-      let newOut = Number(rmData.out_qty) || 0;
-      let newClosing = Number(rmData.closing_balance) || 0;
-
-      if (existingTx.type === 'IN') {
-        newIn += qtyDiff;
-        newClosing += qtyDiff;
-      } else if (existingTx.type === 'OUT') {
-        newOut += qtyDiff;
-        newClosing -= qtyDiff;
-      }
-
-      await supabase
-        .from('raw_materials')
-        .update({
-          in_qty: newIn,
-          out_qty: newOut,
-          closing_balance: newClosing,
-          updated_by: user,
-        })
-        .eq('id', existingTx.raw_material_id);
-    }
+  if (!isAuditReference(existingTx.reference_no) && oldMonth !== newMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(oldMonth)) {
+    await recomputeRawMaterialLedger(existingTx.raw_material_id, user, {
+      preserveAuditMonth: oldMonth,
+    });
   }
+
+  await recomputeRawMaterialLedger(existingTx.raw_material_id, user, {
+    preserveAuditMonth: monthToReconcile,
+  });
 
   await logActivity({
     user,
@@ -431,38 +546,14 @@ export const deleteRawMaterialTransaction = async (
 
   if (deleteErr) throw deleteErr;
 
-  // Revert quantity from raw materials
   const qty = Number(existingTx.quantity) || 0;
-  
-  const { data: rmData, error: rmError } = await supabase
-    .from('raw_materials')
-    .select('closing_balance, in_qty, out_qty')
-    .eq('id', existingTx.raw_material_id)
-    .single();
+  const txMonth = String(existingTx.date || '').slice(0, 7);
 
-  if (!rmError && rmData) {
-    let newIn = Number(rmData.in_qty) || 0;
-    let newOut = Number(rmData.out_qty) || 0;
-    let newClosing = Number(rmData.closing_balance) || 0;
-
-    if (existingTx.type === 'IN') {
-      newIn -= qty;
-      newClosing -= qty;
-    } else if (existingTx.type === 'OUT') {
-      newOut -= qty;
-      newClosing += qty;
-    }
-
-    await supabase
-      .from('raw_materials')
-      .update({
-        in_qty: newIn,
-        out_qty: newOut,
-        closing_balance: newClosing,
-        updated_by: user,
-      })
-      .eq('id', existingTx.raw_material_id);
-  }
+  await recomputeRawMaterialLedger(existingTx.raw_material_id, user, {
+    preserveAuditMonth: !isAuditReference(existingTx.reference_no) && /^\d{4}-(0[1-9]|1[0-2])$/.test(txMonth)
+      ? txMonth
+      : undefined,
+  });
 
   await logActivity({
     user,

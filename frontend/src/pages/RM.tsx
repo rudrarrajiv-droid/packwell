@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { 
   Package, Search, ArrowDownToLine, ArrowUpFromLine, History, 
   Plus, AlertCircle, Loader2, Printer, X, FileSpreadsheet, Scale, Receipt,
@@ -21,6 +21,7 @@ import RMPurchaseDetailsModal, { isRMDateInMonth, isRMAuditTransaction } from '.
 
 export default function RM() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     const now = new Date();
@@ -60,11 +61,16 @@ export default function RM() {
   });
 
   const handleRefetchAll = () => {
+    queryClient.invalidateQueries({ queryKey: ['rawMaterials'] });
+    queryClient.invalidateQueries({ queryKey: ['rawMaterialTransactions'] });
+    queryClient.invalidateQueries({ queryKey: ['rmPurchaseTransactions'] });
     refetch();
     refetchTx();
   };
 
-  // Month-wise & Audit-excluded stats for every raw material
+  const roundQty = (n: number) => Math.round((Number(n) || 0) * 10000) / 10000;
+
+  // Month-wise & Audit-excluded stats for every raw material (FORWARD from openingQty so future edits never distort past months)
   const rmCalculatedStats = useMemo(() => {
     const map = new Map<string, {
       openingQty: number;
@@ -75,15 +81,10 @@ export default function RM() {
       closingBalance: number;
     }>();
 
-    // Compute month bounds if a specific month is selected
-    let monthEnd = '9999-12-31';
+    // Compute month start bound if a specific month is selected
+    let monthStart = '0000-01-01';
     if (selectedMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) {
-      const [yStr, mStr] = selectedMonth.split('-');
-      const y = parseInt(yStr, 10);
-      const m = parseInt(mStr, 10);
-      const nextMonth = m === 12 ? 1 : m + 1;
-      const nextYear = m === 12 ? y + 1 : y;
-      monthEnd = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`;
+      monthStart = `${selectedMonth}-01`;
     }
 
     // Group transactions by rawMaterialId
@@ -102,46 +103,52 @@ export default function RM() {
         let purInQty = 0;
         let purInValue = 0;
         let outQty = 0;
+        let auditAdj = 0;
 
         txList.forEach(tx => {
           const qty = Number(tx.quantity) || 0;
-          if (isRMAuditTransaction(tx)) return; // Strictly exclude audit from purchase & out
+          if (isRMAuditTransaction(tx)) {
+            const ref = (tx.referenceNo || '').toLowerCase();
+            const isDeficit = tx.type === 'OUT' || ref.includes('deficit') || ref.includes('damage') || ref.includes('shortage');
+            auditAdj = roundQty(auditAdj + (isDeficit ? -qty : qty));
+            return;
+          }
           if (tx.type === 'IN') {
-            purInQty += qty;
+            purInQty = roundQty(purInQty + qty);
             const rate = Number(tx.rate) || Number(rm.rate) || 0;
             const amt = (tx.amount !== undefined && tx.amount > 0) ? Number(tx.amount) : (qty * rate);
             purInValue += amt;
           } else if (tx.type === 'OUT') {
-            outQty += qty;
+            outQty = roundQty(outQty + qty);
           }
         });
 
         const hasTxs = txList.length > 0;
         const effectivePurIn = hasTxs ? purInQty : rm.inQty;
         const effectiveOut = hasTxs ? outQty : rm.outQty;
-        const auditAdj = hasTxs
-          ? rm.closingBalance - (rm.openingQty + effectivePurIn - effectiveOut)
-          : 0;
+        const computedClosing = hasTxs
+          ? roundQty(rm.openingQty + effectivePurIn - effectiveOut + auditAdj)
+          : roundQty(rm.closingBalance);
 
         map.set(rm.id!, {
-          openingQty: rm.openingQty,
+          openingQty: roundQty(rm.openingQty),
           purInQty: effectivePurIn,
           purInValue: hasTxs ? purInValue : (rm.inQty * (rm.rate || 0)),
           outQty: effectiveOut,
           auditAdjQty: auditAdj,
-          closingBalance: rm.closingBalance
+          closingBalance: computedClosing
         });
       } else {
-        // SPECIFIC MONTH view
+        // SPECIFIC MONTH view: walk FORWARD from openingQty (past months remain locked & isolated from later months)
         let purInQty = 0;
         let purInValue = 0;
         let outQty = 0;
         let auditAdjQty = 0;
-        let netAfterMonth = 0;
+        let netBeforeMonth = 0;
 
         txList.forEach(tx => {
           const qty = Number(tx.quantity) || 0;
-          const rawDate = tx.date ? String(tx.date).split('T')[0] : '';
+          const rawDate = tx.date ? String(tx.date).split('T')[0] : (tx.createdAt ? String(tx.createdAt).split('T')[0] : '');
           const isAudit = isRMAuditTransaction(tx);
 
           // Determine sign (+ for IN/surplus, - for OUT/deficit)
@@ -156,22 +163,22 @@ export default function RM() {
 
           if (isRMDateInMonth(tx.date || tx.createdAt, selectedMonth)) {
             if (isAudit) {
-              auditAdjQty += signedQty;
+              auditAdjQty = roundQty(auditAdjQty + signedQty);
             } else if (tx.type === 'IN') {
-              purInQty += qty;
+              purInQty = roundQty(purInQty + qty);
               const rate = Number(tx.rate) || Number(rm.rate) || 0;
               const amt = (tx.amount !== undefined && tx.amount > 0) ? Number(tx.amount) : (qty * rate);
               purInValue += amt;
             } else if (tx.type === 'OUT') {
-              outQty += qty;
+              outQty = roundQty(outQty + qty);
             }
-          } else if (rawDate >= monthEnd) {
-            netAfterMonth += signedQty;
+          } else if (rawDate && rawDate < monthStart) {
+            netBeforeMonth = roundQty(netBeforeMonth + signedQty);
           }
         });
 
-        const closingAtEnd = rm.closingBalance - netAfterMonth;
-        const openingAtStart = closingAtEnd - (purInQty - outQty + auditAdjQty);
+        const openingAtStart = roundQty(rm.openingQty + netBeforeMonth);
+        const closingAtEnd = roundQty(openingAtStart + purInQty - outQty + auditAdjQty);
 
         map.set(rm.id!, {
           openingQty: openingAtStart,
@@ -186,6 +193,14 @@ export default function RM() {
 
     return map;
   }, [rmList, rmTransactions, selectedMonth]);
+
+  const monthClosingById = useMemo(() => {
+    const out: Record<string, number> = {};
+    rmCalculatedStats.forEach((val, key) => {
+      out[key] = val.closingBalance;
+    });
+    return out;
+  }, [rmCalculatedStats]);
 
   const filteredRM = useMemo(() => {
     return rmList.filter(item => 
@@ -683,7 +698,7 @@ export default function RM() {
       <RMBulkImportModal
         isOpen={isBulkImportOpen}
         onClose={() => setIsBulkImportOpen(false)}
-        onSuccess={refetch}
+        onSuccess={handleRefetchAll}
       />
 
       {/* Stock Audit & Adjustment Modal */}
@@ -693,6 +708,8 @@ export default function RM() {
         onSuccess={handleRefetchAll}
         selectedRM={selectedRM}
         allRMs={rmList}
+        selectedMonth={selectedMonth}
+        monthClosingById={monthClosingById}
       />
 
       {/* Inward / Purchase Modal */}
@@ -717,6 +734,7 @@ export default function RM() {
         isOpen={isHistoryOpen} 
         onClose={() => setIsHistoryOpen(false)} 
         selectedRM={selectedRM}
+        initialMonth={selectedMonth}
         onOpenIn={(rm) => openAction('IN', rm)}
         onOpenOut={(rm) => openAction('OUT', rm)}
         onOpenAdjust={(rm) => openAction('ADJUST', rm)}
@@ -743,6 +761,8 @@ export default function RM() {
         isOpen={isAuditOpen}
         onClose={() => setIsAuditOpen(false)}
         onSuccess={handleRefetchAll}
+        selectedMonth={selectedMonth}
+        monthClosingById={monthClosingById}
       />
 
       {/* Supplier-Wise -> Date & Invoice-Wise Purchase Details Modal */}

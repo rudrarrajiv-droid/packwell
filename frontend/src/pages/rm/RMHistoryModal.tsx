@@ -11,6 +11,7 @@ export default function RMHistoryModal({
   isOpen, 
   onClose, 
   selectedRM,
+  initialMonth,
   onOpenIn,
   onOpenOut,
   onOpenAdjust
@@ -18,6 +19,7 @@ export default function RMHistoryModal({
   isOpen: boolean; 
   onClose: () => void; 
   selectedRM: RawMaterial | null;
+  initialMonth?: string;
   onOpenIn?: (rm: RawMaterial) => void;
   onOpenOut?: (rm: RawMaterial) => void;
   onOpenAdjust?: (rm: RawMaterial) => void;
@@ -27,9 +29,20 @@ export default function RMHistoryModal({
   
   // Date filtering
   const currentMonthStr = format(new Date(), 'yyyy-MM');
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth || currentMonthStr);
   const [filterType, setFilterType] = useState<'ALL' | 'IN' | 'OUT' | 'ADJUSTMENT'>('ALL');
   const [showAllTime, setShowAllTime] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      if (initialMonth) {
+        setSelectedMonth(initialMonth);
+        setShowAllTime(false);
+      } else if (initialMonth === '') {
+        setShowAllTime(true);
+      }
+    }
+  }, [isOpen, initialMonth]);
 
   useEffect(() => {
     if (isOpen && selectedRM) {
@@ -49,12 +62,15 @@ export default function RMHistoryModal({
     }
   };
 
-  // Chronologically sorted transactions (Oldest first for running balance calculation)
+  // Chronologically sorted transactions (Oldest first; non-audit before audit on the same date)
   const chronologicalTxs = useMemo(() => {
     return [...transactions].sort((a, b) => {
-      const timeA = new Date(a.date).getTime();
-      const timeB = new Date(b.date).getTime();
-      if (timeA !== timeB) return timeA - timeB;
+      const dA = String(a.date || '').split('T')[0];
+      const dB = String(b.date || '').split('T')[0];
+      if (dA !== dB) return dA.localeCompare(dB);
+      const isAdjA = a.type === 'ADJUSTMENT' || (a.referenceNo && a.referenceNo.toLowerCase().includes('audit')) ? 1 : 0;
+      const isAdjB = b.type === 'ADJUSTMENT' || (b.referenceNo && b.referenceNo.toLowerCase().includes('audit')) ? 1 : 0;
+      if (isAdjA !== isAdjB) return isAdjA - isAdjB;
       return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
     });
   }, [transactions]);

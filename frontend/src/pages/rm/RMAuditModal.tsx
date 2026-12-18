@@ -9,6 +9,8 @@ interface RMAuditModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  selectedMonth?: string;
+  monthClosingById?: Record<string, number>;
 }
 
 interface AuditRow {
@@ -19,9 +21,19 @@ interface AuditRow {
   rate: number;
 }
 
-export default function RMAuditModal({ isOpen, onClose, onSuccess }: RMAuditModalProps) {
+const getDefaultAuditDate = (selectedMonth?: string): string => {
+  const today = new Date().toISOString().split('T')[0];
+  if (!selectedMonth || !/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth) || selectedMonth === today.slice(0, 7)) {
+    return today;
+  }
+  const [y, m] = selectedMonth.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${selectedMonth}-${String(lastDay).padStart(2, '0')}`;
+};
+
+export default function RMAuditModal({ isOpen, onClose, onSuccess, selectedMonth, monthClosingById }: RMAuditModalProps) {
   const { user } = useAuth();
-  const [auditDate, setAuditDate] = useState(new Date().toISOString().split('T')[0]);
+  const [auditDate, setAuditDate] = useState(getDefaultAuditDate(selectedMonth));
   const [searchTerm, setSearchTerm] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [auditRows, setAuditRows] = useState<AuditRow[]>([]);
@@ -54,17 +66,25 @@ export default function RMAuditModal({ isOpen, onClose, onSuccess }: RMAuditModa
     return (item.name || '').toLowerCase().includes(searchTerm.toLowerCase());
   }).slice(0, 8); // limit suggestions
 
+  const getStockForRM = (item: RawMaterial) => {
+    if (item.id && monthClosingById && monthClosingById[item.id] !== undefined) {
+      return Number(monthClosingById[item.id]) || 0;
+    }
+    return Number(item.closingBalance) || 0;
+  };
+
   const addRow = (item: RawMaterial) => {
     if (auditRows.some(row => row.rmId === item.id)) {
       setSearchTerm('');
       setShowSuggestions(false);
       return;
     }
+    const bal = getStockForRM(item);
     setAuditRows(prev => [{
       rmId: item.id!,
       name: item.name,
-      sysBal: Number(item.closingBalance) || 0,
-      audBal: Number(item.closingBalance) || 0,
+      sysBal: bal,
+      audBal: bal,
       rate: Number(item.rate) || 0
     }, ...prev]);
     setSearchTerm('');
@@ -73,20 +93,29 @@ export default function RMAuditModal({ isOpen, onClose, onSuccess }: RMAuditModa
 
   const [isInitialized, setIsInitialized] = useState(false);
   useEffect(() => {
+    if (isOpen) {
+      setAuditDate(getDefaultAuditDate(selectedMonth));
+    }
+  }, [isOpen, selectedMonth]);
+
+  useEffect(() => {
     if (isOpen && rawMaterials.length > 0 && !isInitialized) {
       // Pre-fill with all RMs by default, sorted alphabetically
       const sortedRMs = [...rawMaterials].sort((a, b) => a.name.localeCompare(b.name));
-      const initialRows: AuditRow[] = sortedRMs.map(rm => ({
-        rmId: rm.id!,
-        name: rm.name,
-        sysBal: Number(rm.closingBalance) || 0,
-        audBal: Number(rm.closingBalance) || 0,
-        rate: Number(rm.rate) || 0
-      }));
+      const initialRows: AuditRow[] = sortedRMs.map(rm => {
+        const bal = getStockForRM(rm);
+        return {
+          rmId: rm.id!,
+          name: rm.name,
+          sysBal: bal,
+          audBal: bal,
+          rate: Number(rm.rate) || 0
+        };
+      });
       setAuditRows(initialRows);
       setIsInitialized(true);
     }
-  }, [isOpen, rawMaterials, isInitialized]);
+  }, [isOpen, rawMaterials, isInitialized, monthClosingById]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -241,7 +270,7 @@ export default function RMAuditModal({ isOpen, onClose, onSuccess }: RMAuditModa
                           <div className="flex gap-4 text-xs font-mono">
                             <div className="text-right">
                               <div className="text-muted-foreground">Sys Balance</div>
-                              <div className="font-bold text-foreground">{item.closingBalance}</div>
+                              <div className="font-bold text-foreground">{getStockForRM(item)}</div>
                             </div>
                           </div>
                         </li>

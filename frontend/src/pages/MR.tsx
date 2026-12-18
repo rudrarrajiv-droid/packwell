@@ -219,7 +219,7 @@ export default function MR() {
     );
   }, [actualMonthAttendance]);
 
-  // 3. AUTO-CALCULATE CONSUMABLE GOODS & LPG DIRECTLY FROM RAW MATERIAL OUTWARD VALUES
+  // 3. AUTO-CALCULATE CONSUMABLE GOODS & LPG DIRECTLY FROM RAW MATERIAL OUTWARD & NET AUDIT VALUES
   const { autoConsumableGoods, autoLpgCylinder, consumableBreakdownItems, lpgBreakdownItems } = useMemo(() => {
     const rmMap = new Map<string, { rate: number; name: string; unit: string }>();
     rmList.forEach(rm => {
@@ -228,35 +228,86 @@ export default function MR() {
       }
     });
 
-    // Check monthly out transactions strictly for currentMonth (including regular OUT and stock reduction AUDIT ADJUSTMENTS)
-    const monthlyOutTxns = rmTransactions.filter(t => {
-      const txDate = t.date || t.createdAt;
-      if (!isDateInTargetMonth(txDate, currentMonth)) return false;
-
-      if (t.type === 'OUT') return true;
-      if (t.type === 'ADJUSTMENT') {
-        const ref = t.referenceNo || '';
-        // If adjustment note has negative difference (Diff: -...) or reduced balance
-        if (ref.includes('Diff: -') || ref.includes('(-') || ref.includes('Audit')) {
-          return true;
-        }
-      }
-      return false;
-    });
+    const isAuditTx = (t: (typeof rmTransactions)[number]) =>
+      t.type === 'ADJUSTMENT' || (t.referenceNo || '').toLowerCase().includes('audit');
 
     let consumableSum = 0;
     let lpgSum = 0;
     const consumableItems: RmBreakdownItem[] = [];
     const lpgItems: RmBreakdownItem[] = [];
 
-    monthlyOutTxns.forEach(t => {
+    const pushRow = (row: RmBreakdownItem, isLpg: boolean) => {
+      if (isLpg) {
+        lpgSum += row.amount;
+        lpgItems.push(row);
+      } else {
+        consumableSum += row.amount;
+        consumableItems.push(row);
+      }
+    };
+
+    // Preserve historical closed months (Oct 2026 and earlier) exact previous calculation so submitted P&L reports never shift
+    if (currentMonth && currentMonth < '2026-11') {
+      const legacyOutTxns = rmTransactions.filter(t => {
+        const txDate = t.date || t.createdAt;
+        if (!isDateInTargetMonth(txDate, currentMonth)) return false;
+        if (t.type === 'OUT') return true;
+        if (t.type === 'ADJUSTMENT') {
+          const ref = t.referenceNo || '';
+          if (ref.includes('Diff: -') || ref.includes('(-') || ref.includes('Audit')) {
+            return true;
+          }
+        }
+        return false;
+      });
+
+      legacyOutTxns.forEach(t => {
+        const rmInfo = t.rawMaterialId ? rmMap.get(t.rawMaterialId) : null;
+        const itemRate = t.rate || (rmInfo ? rmInfo.rate : 0) || 0;
+        const amt = (t.amount !== undefined && t.amount > 0) ? t.amount : (t.quantity * itemRate);
+        const rawName = rmInfo ? rmInfo.name : 'Unknown Material';
+        const itemName = rawName.toLowerCase();
+        const isLpg = itemName.includes('lpg gas 33kg') || itemName.includes('lpg cylinder');
+
+        pushRow({
+          id: t.id || '',
+          date: t.date || (t.createdAt ? t.createdAt.slice(0, 10) : ''),
+          materialName: rawName,
+          unit: rmInfo?.unit || '',
+          type: t.type,
+          quantity: Number(t.quantity) || 0,
+          rate: Number(itemRate) || 0,
+          amount: Number(amt) || 0,
+          referenceNo: t.referenceNo,
+          remarks: t.remarks,
+          performedBy: t.performedBy,
+        }, isLpg);
+      });
+
+      return {
+        autoConsumableGoods: Math.round(consumableSum),
+        autoLpgCylinder: Math.round(lpgSum),
+        consumableBreakdownItems: consumableItems,
+        lpgBreakdownItems: lpgItems,
+      };
+    }
+
+    const monthTxs = rmTransactions.filter(t => {
+      const txDate = t.date || t.createdAt;
+      return isDateInTargetMonth(txDate, currentMonth);
+    });
+
+    // 3a. Regular non-audit OUTWARD consumption (Nov 2026 onwards)
+    monthTxs.forEach(t => {
+      if (isAuditTx(t) || t.type !== 'OUT') return;
       const rmInfo = t.rawMaterialId ? rmMap.get(t.rawMaterialId) : null;
       const itemRate = t.rate || (rmInfo ? rmInfo.rate : 0) || 0;
       const amt = (t.amount !== undefined && t.amount > 0) ? t.amount : (t.quantity * itemRate);
-      
       const rawName = rmInfo ? rmInfo.name : 'Unknown Material';
       const itemName = rawName.toLowerCase();
-      const breakdownRow: RmBreakdownItem = {
+      const isLpg = itemName.includes('lpg gas 33kg') || itemName.includes('lpg cylinder');
+
+      pushRow({
         id: t.id || '',
         date: t.date || (t.createdAt ? t.createdAt.slice(0, 10) : ''),
         materialName: rawName,
@@ -268,15 +319,48 @@ export default function MR() {
         referenceNo: t.referenceNo,
         remarks: t.remarks,
         performedBy: t.performedBy,
-      };
-      
-      if (itemName.includes('lpg gas 33kg') || itemName.includes('lpg cylinder')) {
-        lpgSum += amt;
-        lpgItems.push(breakdownRow);
-      } else {
-        consumableSum += amt;
-        consumableItems.push(breakdownRow);
-      }
+      }, isLpg);
+    });
+
+    // 3b. Net Audit Adjustment per material in currentMonth (surplus '+' cancels out deficit '-'; net < 0 is consumed)
+    const auditByRm = new Map<string, { netSignedQty: number; latestTx: (typeof rmTransactions)[number] }>();
+    monthTxs.forEach(t => {
+      if (!isAuditTx(t) || !t.rawMaterialId) return;
+      const ref = t.referenceNo || '';
+      const lower = ref.toLowerCase();
+      const isSurplus = ref.includes('Diff: +') || (!ref.includes('Diff: -') && !lower.includes('deficit') && !lower.includes('damage') && !lower.includes('shortage') && t.type === 'IN');
+      const qty = Number(t.quantity) || 0;
+      const signedQty = isSurplus ? qty : -qty;
+      const prev = auditByRm.get(t.rawMaterialId);
+      auditByRm.set(t.rawMaterialId, {
+        netSignedQty: (prev ? prev.netSignedQty : 0) + signedQty,
+        latestTx: t,
+      });
+    });
+
+    auditByRm.forEach(({ netSignedQty, latestTx }, rmId) => {
+      if (netSignedQty >= -0.0001) return; // Surplus or zero net adjustment is not consumption
+      const consumedQty = Math.round(Math.abs(netSignedQty) * 10000) / 10000;
+      const rmInfo = rmMap.get(rmId);
+      const itemRate = latestTx.rate || (rmInfo ? rmInfo.rate : 0) || 0;
+      const amt = consumedQty * itemRate;
+      const rawName = rmInfo ? rmInfo.name : 'Unknown Material';
+      const itemName = rawName.toLowerCase();
+      const isLpg = itemName.includes('lpg gas 33kg') || itemName.includes('lpg cylinder');
+
+      pushRow({
+        id: latestTx.id || rmId,
+        date: latestTx.date || (latestTx.createdAt ? latestTx.createdAt.slice(0, 10) : ''),
+        materialName: rawName,
+        unit: rmInfo?.unit || '',
+        type: 'ADJUSTMENT',
+        quantity: consumedQty,
+        rate: Number(itemRate) || 0,
+        amount: Number(amt) || 0,
+        referenceNo: latestTx.referenceNo,
+        remarks: latestTx.remarks,
+        performedBy: latestTx.performedBy,
+      }, isLpg);
     });
 
     return {

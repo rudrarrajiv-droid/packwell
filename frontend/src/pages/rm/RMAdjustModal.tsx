@@ -4,43 +4,68 @@ import { useAuth } from '../../contexts/AuthContext';
 import { adjustRawMaterialStock } from '../../lib/supabase/rmService';
 import type { RawMaterial } from '../../lib/types/models';
 
+const getDefaultAuditDate = (selectedMonth?: string): string => {
+  const today = new Date().toISOString().split('T')[0];
+  if (!selectedMonth || !/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth) || selectedMonth === today.slice(0, 7)) {
+    return today;
+  }
+  const [y, m] = selectedMonth.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${selectedMonth}-${String(lastDay).padStart(2, '0')}`;
+};
+
 export default function RMAdjustModal({
   isOpen,
   onClose,
   onSuccess,
   selectedRM,
-  allRMs = []
+  allRMs = [],
+  selectedMonth,
+  monthClosingById
 }: {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
   selectedRM: RawMaterial | null;
   allRMs?: RawMaterial[];
+  selectedMonth?: string;
+  monthClosingById?: Record<string, number>;
 }) {
   const { user } = useAuth();
   const [currentRMId, setCurrentRMId] = useState<string>('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getDefaultAuditDate(selectedMonth));
   const [auditedStock, setAuditedStock] = useState<number | ''>('');
   const [reason, setReason] = useState('Physical Stock Audit Count');
   const [remarks, setRemarks] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const getStockForRM = (rm?: RawMaterial | null): number => {
+    if (!rm) return 0;
+    if (rm.id && monthClosingById && monthClosingById[rm.id] !== undefined) {
+      return Number(monthClosingById[rm.id]) || 0;
+    }
+    return Number(rm.closingBalance) || 0;
+  };
+
   useEffect(() => {
+    if (isOpen) {
+      setDate(getDefaultAuditDate(selectedMonth));
+    }
     if (selectedRM) {
       setCurrentRMId(selectedRM.id || '');
-      setAuditedStock(selectedRM.closingBalance);
+      setAuditedStock(getStockForRM(selectedRM));
     } else if (allRMs.length > 0 && !currentRMId) {
       setCurrentRMId(allRMs[0].id || '');
-      setAuditedStock(allRMs[0].closingBalance);
+      setAuditedStock(getStockForRM(allRMs[0]));
     }
-  }, [selectedRM, allRMs, isOpen]);
+  }, [selectedRM, allRMs, isOpen, selectedMonth]);
 
   const activeRM = useMemo(() => {
     return allRMs.find(r => r.id === currentRMId) || selectedRM;
   }, [allRMs, currentRMId, selectedRM]);
 
-  const currentSystemStock = Number(activeRM?.closingBalance) || 0;
+  const currentSystemStock = getStockForRM(activeRM);
   const targetStock = auditedStock === '' ? currentSystemStock : Number(auditedStock);
   const difference = targetStock - currentSystemStock;
 
@@ -125,13 +150,13 @@ export default function RMAdjustModal({
                 onChange={(e) => {
                   setCurrentRMId(e.target.value);
                   const selected = allRMs.find(r => r.id === e.target.value);
-                  if (selected) setAuditedStock(selected.closingBalance);
+                  if (selected) setAuditedStock(getStockForRM(selected));
                 }}
                 className="w-full px-3.5 py-2.5 bg-background border border-border rounded-xl font-medium focus:ring-2 focus:ring-primary/20 focus:border-primary"
               >
                 {allRMs.map(r => (
                   <option key={r.id} value={r.id}>
-                    {r.name} (Current: {r.closingBalance})
+                    {r.name} (Current: {getStockForRM(r)})
                   </option>
                 ))}
               </select>
