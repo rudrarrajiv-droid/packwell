@@ -9,6 +9,7 @@ import { PackageSearch, CheckCircle2, AlertTriangle, ShoppingCart, Package2 } fr
 interface Props {
   productId: string;
   orderQty: number;
+  hdpeTolerance?: { minus: number; plus: number };
 }
 
 // Normalize paper type: SK, SEMI, SEMI KRAFT → 'SK'; VK, VIRGIN, VIRGIN KRAFT → 'VK'
@@ -53,7 +54,7 @@ type LayerStatus = {
   status: 'OK' | 'SHORT' | 'ORDERED' | 'NO_SPEC';
 };
 
-export default function RMStatusPanel({ productId, orderQty }: Props) {
+export default function RMStatusPanel({ productId, orderQty, hdpeTolerance }: Props) {
   const { data: products = [] } = useQuery({
     queryKey: ['products'],
     queryFn: () => getProducts() as unknown as Promise<any[]>,
@@ -91,15 +92,56 @@ export default function RMStatusPanel({ productId, orderQty }: Props) {
       const layerName = layer.layerName || '';
       const standDescription = getLayerStandDescription(idx, totalLayers);
 
+      // Concurrent corrugator stand rule: cannot share reel with paired stand
+      const partnerIndices = getConcurrentPartnerIndices(idx, totalLayers);
+      const restrictedReelIds = new Set<string>();
+      partnerIndices.forEach(pIdx => {
+        const partnerSet = allocatedReelIdsByLayer[pIdx];
+        if (partnerSet) {
+          partnerSet.forEach(id => restrictedReelIds.add(id));
+        }
+      });
+
       if (isHdpeLayer(layer)) {
-        const requiredMtr = calculateHdpeConsumption(cutSize, ups, orderQty).totalMtr;
-        const candidateReels = virtualReels.filter((r: any) => {
-          if (r.virtualBalance <= 0) return false;
-          const rPaperType = (r.paperType || '').toUpperCase().trim();
-          return rPaperType === 'HDPE';
-        });
-        const totalAvailMtr = candidateReels.reduce((sum: number, r: any) => sum + r.virtualBalance, 0);
-        const shortMtr = Math.max(0, requiredMtr - totalAvailMtr);
+        if (!reelSize || !cutSize) {
+          return {
+            layerName, standDescription, paperType: 'HDPE', bf: '-', gsm: 90, reelSize,
+            unit: 'Mtr', requiredKg: 0, availableKg: 0,
+            matchedExact: false, matchedFallback: false,
+            shortKg: 0, isOrdered: false, status: 'NO_SPEC' as const,
+          };
+        }
+        const requiredMtr = calculateHdpeConsumption(cutSize, ups, orderQty, reelSize).totalMtr;
+        const candidateReels = virtualReels
+          .filter((r: any) => {
+            if (r.virtualBalance <= 0) return false;
+            const rId = r.id || r.firestore_document_id;
+            if (restrictedReelIds.has(rId)) return false;
+            const rPaperType = (r.paperType || '').toUpperCase().trim();
+            if (rPaperType !== 'HDPE') return false;
+            if (hdpeTolerance) {
+              const rSize = Number(r.reelSize) || 0;
+              if (rSize <= 0) return false;
+              const diff = rSize - reelSize;
+              return diff >= -hdpeTolerance.minus - 0.001 && diff <= hdpeTolerance.plus + 0.001;
+            }
+            return true;
+          })
+          .sort((a: any, b: any) => Math.abs((Number(a.reelSize) || 0) - reelSize) - Math.abs((Number(b.reelSize) || 0) - reelSize));
+        const totalAvailMtr = Math.round(candidateReels.reduce((sum: number, r: any) => sum + r.virtualBalance, 0) * 100) / 100;
+        const shortMtr = Math.round(Math.max(0, requiredMtr - totalAvailMtr) * 100) / 100;
+
+        let remainingMtr = requiredMtr;
+        allocatedReelIdsByLayer[idx] = new Set<string>();
+        for (const cand of candidateReels) {
+          if (remainingMtr <= 0) break;
+          const take = Math.min(remainingMtr, cand.virtualBalance);
+          cand.virtualBalance -= take;
+          remainingMtr -= take;
+          const rId = cand.id || cand.firestore_document_id;
+          if (rId) allocatedReelIdsByLayer[idx].add(rId);
+        }
+
         return {
           layerName,
           standDescription,
@@ -129,16 +171,6 @@ export default function RMStatusPanel({ productId, orderQty }: Props) {
       }
 
       const requiredKg = calcLayerWeight(reelSize, cutSize, gsm, layerName, orderQty, ups, idx, product?.flute);
-
-      // Concurrent corrugator stand rule: cannot share reel with paired stand
-      const partnerIndices = getConcurrentPartnerIndices(idx, totalLayers);
-      const restrictedReelIds = new Set<string>();
-      partnerIndices.forEach(pIdx => {
-        const partnerSet = allocatedReelIdsByLayer[pIdx];
-        if (partnerSet) {
-          partnerSet.forEach(id => restrictedReelIds.add(id));
-        }
-      });
 
       // Find candidate reels (Exact size first)
       let candidateReels = virtualReels.filter((r: any) => {
@@ -225,7 +257,7 @@ export default function RMStatusPanel({ productId, orderQty }: Props) {
         isOrdered, status,
       };
     });
-  }, [product, orderQty, reels]);
+  }, [product, orderQty, reels, hdpeTolerance]);
 
   if (!productId || orderQty <= 0) return null;
 

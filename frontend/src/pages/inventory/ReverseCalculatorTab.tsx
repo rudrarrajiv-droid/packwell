@@ -182,7 +182,7 @@ export default function ReverseCalculatorTab() {
             </div>
           ) : (
             <div className="space-y-4 animate-fade-in">
-              <RMStatusPanel productId={selectedProductId} orderQty={orderQty} />
+              <RMStatusPanel productId={selectedProductId} orderQty={orderQty} hdpeTolerance={{ minus: 0.5, plus: 1 }} />
             </div>
           )}
         </div>
