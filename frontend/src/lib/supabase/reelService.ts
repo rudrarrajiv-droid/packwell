@@ -676,6 +676,167 @@ export const executeReelAllocation = async (
   return true;
 };
 
+const roundReelQty = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+
+export const recomputeReelLedgerAndBalance = async (
+  reelId: string,
+  user: string = 'System',
+  overrideTx?: { txId: string; quantity?: number; date?: string }
+): Promise<{ weight: number; consumedWeight: number; currentBalance: number }> => {
+  const existingRow = await getRawReelRow(reelId);
+  const { data: txRowsRaw, error: txErr } = await supabase
+    .from('reel_transactions')
+    .select('*')
+    .eq('reel_id', reelId)
+    .eq('is_archived', false);
+
+  if (txErr) throw txErr;
+
+  const workingRows = (txRowsRaw || []).map((row: any) => {
+    const isTarget = Boolean(overrideTx && row.firestore_document_id === overrideTx.txId);
+    const nextQty = isTarget && overrideTx?.quantity !== undefined ? roundReelQty(overrideTx.quantity) : roundReelQty(Number(row.quantity) || 0);
+    const nextDate = isTarget && overrideTx?.date !== undefined ? normalizeIsoDate(overrideTx.date) : String(row.transaction_date || row.raw_data?.date || '');
+    return {
+      dbRow: row,
+      type: row.type,
+      quantity: nextQty,
+      transaction_date: nextDate,
+      created_at: row.created_at,
+      firestore_document_id: row.firestore_document_id,
+      remaining_balance: row.remaining_balance,
+      forceSave: isTarget,
+    };
+  });
+
+  workingRows.sort((a: any, b: any) => {
+    const dA = String(a.transaction_date || '').slice(0, 10);
+    const dB = String(b.transaction_date || '').slice(0, 10);
+    if (dA !== dB) return dA.localeCompare(dB);
+    const rankType = (t: string) => (t === 'INWARD' ? 0 : t === 'OUTWARD' ? 1 : 2);
+    const rA = rankType(a.type);
+    const rB = rankType(b.type);
+    if (rA !== rB) return rA - rB;
+    const cA = String(a.created_at || '');
+    const cB = String(b.created_at || '');
+    if (cA !== cB) return cA.localeCompare(cB);
+    return String(a.firestore_document_id || '').localeCompare(String(b.firestore_document_id || ''));
+  });
+
+  let bal = 0;
+  let totalIn = 0;
+  let totalOut = 0;
+  let hasInwardTx = false;
+  let earliestInwardDate: string | null = null;
+  const computedUpdates: Array<{ original: any; nextQty: number; nextDate: string; nextBal: number }> = [];
+
+  for (const item of workingRows) {
+    const qty = item.quantity;
+    const dateIso = item.transaction_date;
+    if (item.type === 'INWARD') {
+      hasInwardTx = true;
+      totalIn = roundReelQty(totalIn + qty);
+      bal = roundReelQty(bal + qty);
+      if (!earliestInwardDate && dateIso) earliestInwardDate = dateIso;
+    } else if (item.type === 'OUTWARD') {
+      totalOut = roundReelQty(totalOut + qty);
+      bal = roundReelQty(bal - qty);
+    }
+
+    if (bal < -0.01) {
+      throw new Error(
+        `Cannot save: running balance goes negative (${bal}) on ${dateIso.slice(0, 10) || 'transaction'}. Check IN/OUT weights.`
+      );
+    }
+
+    const prevRem = roundReelQty(Number(item.remaining_balance) || 0);
+    const changed = item.forceSave || Math.abs(prevRem - bal) > 0.005;
+    if (changed) {
+      computedUpdates.push({
+        original: item.dbRow,
+        nextQty: qty,
+        nextDate: dateIso,
+        nextBal: Math.max(0, bal),
+      });
+    }
+  }
+
+  const now = new Date().toISOString();
+  for (const item of computedUpdates) {
+    const orig = item.original;
+    const origRaw = orig.raw_data || {};
+    await updateOrReplaceReelTransaction(orig, {
+      quantity: item.nextQty,
+      remaining_balance: item.nextBal,
+      transaction_date: item.nextDate,
+      updated_at: now,
+      updated_by: user,
+      raw_data: {
+        ...origRaw,
+        quantity: item.nextQty,
+        remainingBalance: item.nextBal,
+        date: item.nextDate,
+        updatedAt: now,
+        updatedBy: user,
+      },
+    });
+  }
+
+  const finalWeight = hasInwardTx ? totalIn : roundReelQty(Number(existingRow.weight) || 0);
+  const finalBalance = roundReelQty(Math.max(0, hasInwardTx ? bal : finalWeight - totalOut));
+  const finalInwardDate = earliestInwardDate || existingRow.inward_date;
+
+  const { error: updReelErr } = await supabase
+    .from('reels')
+    .update({
+      weight: finalWeight,
+      consumed_weight: totalOut,
+      current_balance: finalBalance,
+      inward_date: finalInwardDate,
+      updated_at: now,
+      updated_by: user,
+      raw_data: {
+        ...(existingRow.raw_data ?? {}),
+        weight: finalWeight,
+        consumedWeight: totalOut,
+        currentBalance: finalBalance,
+        inwardDate: finalInwardDate,
+        updatedAt: now,
+        updatedBy: user,
+      },
+    })
+    .eq('firestore_document_id', reelId);
+
+  if (updReelErr) throw updReelErr;
+
+  return { weight: finalWeight, consumedWeight: totalOut, currentBalance: finalBalance };
+};
+
+export const updateReelTransactionEntry = async (
+  input: { transactionId: string; reelId: string; quantity: number; date: string },
+  user: string = 'System'
+): Promise<{ weight: number; consumedWeight: number; currentBalance: number }> => {
+  const qty = roundReelQty(Number(input.quantity));
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Weight / Quantity must be greater than 0.');
+  }
+
+  const result = await recomputeReelLedgerAndBalance(input.reelId, user, {
+    txId: input.transactionId,
+    quantity: qty,
+    date: input.date,
+  });
+
+  await logActivity({
+    user,
+    action: 'Updated Reel Transaction Weight & Date',
+    entity: 'reelTransactions',
+    referenceId: input.transactionId,
+    details: `Qty: ${qty}, Date: ${input.date}, Balance: ${result.currentBalance}`,
+  });
+
+  return result;
+};
+
 export const deleteReelTransaction = async (
   transactionId: string,
   reelId: string,
@@ -698,6 +859,12 @@ export const deleteReelTransaction = async (
 
   if (data !== true) {
     throw new Error('Delete reel transaction RPC did not complete successfully.');
+  }
+
+  try {
+    await recomputeReelLedgerAndBalance(reelId, user);
+  } catch (e) {
+    console.warn('Ledger recompute after delete:', e);
   }
 
   await logActivity({
@@ -728,6 +895,9 @@ async function updateOrReplaceReelTransaction(
   }
 
   // Fallback when RLS blocks UPDATE on reel_transactions (only SELECT + INSERT + DELETE granted)
+  const cleanOriginal = Object.fromEntries(
+    Object.entries(existingTxRow).filter(([k]) => !k.startsWith('_'))
+  );
   const { error: delErr } = await supabase
     .from('reel_transactions')
     .delete()
@@ -738,7 +908,7 @@ async function updateOrReplaceReelTransaction(
   }
 
   const nextRow = {
-    ...existingTxRow,
+    ...cleanOriginal,
     ...patch,
     firestore_document_id: txId,
     synced_at: new Date().toISOString(),
@@ -749,7 +919,7 @@ async function updateOrReplaceReelTransaction(
     .insert(nextRow);
 
   if (insErr) {
-    await supabase.from('reel_transactions').insert(existingTxRow);
+    await supabase.from('reel_transactions').insert(cleanOriginal);
     throw insErr;
   }
 }

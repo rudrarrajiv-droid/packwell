@@ -15,6 +15,7 @@ interface MonthlySummaryDetailModalProps {
   transactions: any[];
   reels: any[];
   onOpenFullHistory?: (reel: any) => void;
+  onSecretDoubleClickTx?: (reel: any, tx: any) => void;
 }
 
 export default function MonthlySummaryDetailModal({
@@ -25,7 +26,8 @@ export default function MonthlySummaryDetailModal({
   monthTitle,
   transactions,
   reels,
-  onOpenFullHistory
+  onOpenFullHistory,
+  onSecretDoubleClickTx
 }: MonthlySummaryDetailModalProps) {
   const [search, setSearch] = useState('');
   const [paperTypeFilter, setPaperTypeFilter] = useState('ALL');
@@ -364,8 +366,13 @@ export default function MonthlySummaryDetailModal({
                 return (
                   <tr 
                     key={row.reelId || index} 
-                    className="hover:bg-muted/60 transition-colors group cursor-pointer"
+                    className="hover:bg-muted/60 transition-colors group cursor-pointer select-none"
                     onClick={() => setSelectedReelForDetails(row)}
+                    onDoubleClick={(e) => {
+                      if (!onSecretDoubleClickTx || row.dateTxns.length === 0) return;
+                      e.stopPropagation();
+                      onSecretDoubleClickTx(row.reel, row.dateTxns[0]);
+                    }}
                   >
                     <td className="px-4 py-3 text-center text-muted-foreground font-mono">
                       {index + 1}
@@ -633,7 +640,8 @@ export default function MonthlySummaryDetailModal({
                       return (
                         <tr 
                           key={tx.id || idx}
-                          className={`transition-colors ${isCurrentDateTx ? 'bg-amber-50/70 dark:bg-amber-950/30 font-semibold border-l-4 border-amber-500' : 'hover:bg-muted/40'}`}
+                          onDoubleClick={() => onSecretDoubleClickTx?.(selectedReelFullHistory.reel, tx)}
+                          className={`transition-colors select-none ${isCurrentDateTx ? 'bg-amber-50/70 dark:bg-amber-950/30 font-semibold border-l-4 border-amber-500' : 'hover:bg-muted/40'}`}
                         >
                           <td className="px-4 py-3 text-center text-muted-foreground font-mono">{idx + 1}</td>
                           <td className="px-4 py-3 font-medium text-foreground whitespace-nowrap">

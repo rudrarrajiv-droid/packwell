@@ -1,10 +1,13 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, X, History, FilterX, ArrowDownToLine, ArrowUpFromLine, Receipt, Trash2, CalendarDays, Check, XCircle, Edit2 } from 'lucide-react';
-import { getReelTransactionsByReelId, deleteReelTransaction, updateReelTransactionDate } from '../../lib/supabase/reelService';
+import { Search, X, History, FilterX, ArrowDownToLine, ArrowUpFromLine, Receipt } from 'lucide-react';
+import { getReelTransactionsByReelId } from '../../lib/supabase/reelService';
 import { clearMonthlyConversionCache } from '../../lib/conversionCostService';
 import { useAuth } from '../../contexts/AuthContext';
 import EditReelModal from './EditReelModal';
+import EditReelTransactionModal from './EditReelTransactionModal';
+import { SalaryVaultPinGate } from '../salary/ConfidentialSalaryVault';
+import { isOwnerSalaryAdmin } from '../../lib/supabase/salaryRevisionService';
 
 const isHdpeReel = (r: any) => String(r?.paperType || '').toUpperCase().trim() === 'HDPE';
 const getReelUnit = (r: any): 'Mtr' | 'Kg' => (isHdpeReel(r) ? 'Mtr' : 'Kg');
@@ -16,11 +19,16 @@ interface ReelHistoryModalProps {
 }
 
 export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }: ReelHistoryModalProps) {
-  const { user, hasRole } = useAuth();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
-  const [isDeleting, setIsDeleting] = useState<string | null>(null);
-  const [editingDateTx, setEditingDateTx] = useState<string | null>(null);
-  const [newDateValue, setNewDateValue] = useState('');
+  const isOwnerUser = isOwnerSalaryAdmin(user);
+  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
+  const [pendingAdminTarget, setPendingAdminTarget] = useState<
+    | { kind: 'TX'; tx: any }
+    | { kind: 'REEL'; reel: any }
+    | null
+  >(null);
+  const [editingTx, setEditingTx] = useState<any | null>(null);
   const [editingReel, setEditingReel] = useState<any | null>(null);
 
   // Filtering States
@@ -121,29 +129,15 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
     ]);
   };
 
-  const handleDelete = async (tx: any) => {
-    if (!window.confirm('Are you sure you want to delete this transaction? This will reverse the reel balance mathematically.')) return;
-    try {
-      setIsDeleting(tx.id);
-      await deleteReelTransaction(tx.id, tx.reelId, tx.type, Number(tx.quantity), user?.name || 'System');
-      await syncAllReelCaches();
-    } catch (error) {
-      alert('Failed to delete transaction. See console.');
-      console.error(error);
-    } finally {
-      setIsDeleting(null);
-    }
-  };
-
-  const handleUpdateDate = async (tx: any) => {
-    if (!newDateValue) return;
-    try {
-      await updateReelTransactionDate(tx.id, newDateValue, user?.name || 'System');
-      setEditingDateTx(null);
-      await syncAllReelCaches();
-    } catch (error) {
-      alert('Failed to update date. See console.');
-      console.error(error);
+  const handleSecretAdminAction = (
+    target: { kind: 'TX'; tx: any } | { kind: 'REEL'; reel: any }
+  ) => {
+    if (!isOwnerUser) return;
+    if (isAdminUnlocked) {
+      if (target.kind === 'TX') setEditingTx(target.tx);
+      else setEditingReel(target.reel);
+    } else {
+      setPendingAdminTarget(target);
     }
   };
 
@@ -296,7 +290,12 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                   <div className="flex justify-between items-start mb-6 border-b border-border pb-4">
                     <div>
                       <div className="flex items-center gap-3">
-                        <h3 className="text-3xl font-black text-primary tracking-tight">{selectedReel.reelNumber}</h3>
+                        <h3
+                          onDoubleClick={() => handleSecretAdminAction({ kind: 'REEL', reel: selectedReel })}
+                          className="text-3xl font-black text-primary tracking-tight select-none"
+                        >
+                          {selectedReel.reelNumber}
+                        </h3>
                         {selectedReel.currentBalance <= 0 && (
                           <span className="bg-destructive/10 text-destructive text-xs font-bold px-2.5 py-1 rounded-full border border-destructive/20">
                             ZERO BALANCE
@@ -311,16 +310,10 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                     </div>
                     
                     <div className="flex gap-3 items-center">
-                      <button
-                        type="button"
-                        onClick={() => setEditingReel(selectedReel)}
-                        className="flex items-center gap-1.5 px-3 py-2 bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground border border-primary/20 rounded-lg text-xs font-bold transition-all shadow-sm"
-                        title="Edit reel purchase specifications and details"
+                      <div
+                        onDoubleClick={() => handleSecretAdminAction({ kind: 'REEL', reel: selectedReel })}
+                        className="text-right bg-blue-50 px-4 py-2 rounded-lg border border-blue-100 select-none"
                       >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        Edit Reel
-                      </button>
-                      <div className="text-right bg-blue-50 px-4 py-2 rounded-lg border border-blue-100">
                         <div className="text-[10px] uppercase text-blue-600 font-bold tracking-wider">
                           {isHdpeReel(selectedReel) ? 'Original Len' : 'Original Wt'}
                         </div>
@@ -382,31 +375,21 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                             {tx.type === 'INWARD' ? <ArrowDownToLine className="w-4 h-4" /> : <ArrowUpFromLine className="w-4 h-4" />}
                           </div>
                           
-                          <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] bg-card border border-border p-4 rounded-xl shadow-sm group-hover:border-primary/30 transition-colors">
+                          <div
+                            onDoubleClick={() => handleSecretAdminAction({ kind: 'TX', tx })}
+                            className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] bg-card border border-border p-4 rounded-xl shadow-sm group-hover:border-primary/30 transition-colors select-none"
+                          >
                             <div className="flex items-start justify-between mb-2">
                               <div>
                                 <div className={`font-black uppercase tracking-tight text-sm ${tx.type === 'INWARD' ? 'text-green-600' : 'text-red-600'}`}>
                                   {tx.type}
                                 </div>
-                                {editingDateTx === tx.id ? (
-                                  <div className="flex items-center gap-2 mt-1">
-                                    <input 
-                                      type="datetime-local" 
-                                      value={newDateValue} 
-                                      onChange={(e) => setNewDateValue(e.target.value)}
-                                      className="text-xs p-1 border rounded bg-background"
-                                    />
-                                    <button onClick={() => handleUpdateDate(tx)} className="text-green-600 hover:text-green-800"><Check className="w-4 h-4" /></button>
-                                    <button onClick={() => setEditingDateTx(null)} className="text-red-500 hover:text-red-700"><XCircle className="w-4 h-4" /></button>
-                                  </div>
-                                ) : (
-                                  <div className="text-[10px] text-muted-foreground mt-0.5 font-medium">
-                                    {new Date(tx.date).toLocaleString('en-IN', { 
-                                      day: '2-digit', month: 'short', year: 'numeric', 
-                                      hour: '2-digit', minute: '2-digit' 
-                                    })}
-                                  </div>
-                                )}
+                                <div className="text-[10px] text-muted-foreground mt-0.5 font-medium">
+                                  {new Date(tx.date).toLocaleString('en-IN', { 
+                                    day: '2-digit', month: 'short', year: 'numeric', 
+                                    hour: '2-digit', minute: '2-digit' 
+                                  })}
+                                </div>
                               </div>
                               <div className="text-right">
                                 <div className={`font-bold text-lg leading-none ${tx.type === 'INWARD' ? 'text-green-600' : 'text-red-600'}`}>
@@ -420,31 +403,6 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
                                 By <span className="font-semibold text-foreground">{tx.performedBy || 'System'}</span>
                               </div>
                               <div className="flex items-center gap-2">
-                                {hasRole('ADMIN') && (
-                                  <>
-                                    <button
-                                      onClick={() => {
-                                        setEditingDateTx(tx.id);
-                                        const localDate = new Date(tx.date);
-                                        const tzOffset = localDate.getTimezoneOffset() * 60000;
-                                        const localISOTime = (new Date(localDate.getTime() - tzOffset)).toISOString().slice(0,16);
-                                        setNewDateValue(localISOTime);
-                                      }}
-                                      className="text-blue-500 hover:text-blue-700 p-1 rounded hover:bg-blue-50 transition-colors"
-                                      title="Edit Date"
-                                    >
-                                      <CalendarDays className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      onClick={() => handleDelete(tx)}
-                                      disabled={isDeleting === tx.id}
-                                      className="text-red-500 hover:text-red-700 disabled:opacity-50 p-1 rounded hover:bg-red-50 transition-colors"
-                                      title="Delete Transaction"
-                                    >
-                                      <Trash2 className={`w-3.5 h-3.5 ${isDeleting === tx.id ? 'animate-pulse' : ''}`} />
-                                    </button>
-                                  </>
-                                )}
                                 <div className="text-xs font-bold bg-secondary px-2 py-1 rounded text-foreground">
                                   Bal: {tx.remainingBalance} {getReelUnit(selectedReel)}
                                 </div>
@@ -470,7 +428,39 @@ export default function ReelHistoryModal({ reels, onClose, initialSelectedReel }
         </div>
       </div>
 
-      {editingReel && (
+      {isOwnerUser && pendingAdminTarget && (
+        <div className="fixed inset-0 z-[135] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md">
+            <SalaryVaultPinGate
+              compactTitle={`Unlock Reel #${selectedReel?.reelNumber || ''} Admin Edit`}
+              onUnlocked={() => {
+                setIsAdminUnlocked(true);
+                if (pendingAdminTarget.kind === 'TX') {
+                  setEditingTx(pendingAdminTarget.tx);
+                } else {
+                  setEditingReel(pendingAdminTarget.reel);
+                }
+                setPendingAdminTarget(null);
+              }}
+              onCancel={() => setPendingAdminTarget(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {isOwnerUser && isAdminUnlocked && editingTx && selectedReel && (
+        <EditReelTransactionModal
+          reel={selectedReel}
+          tx={editingTx}
+          onClose={() => setEditingTx(null)}
+          onSuccess={async () => {
+            setEditingTx(null);
+            await syncAllReelCaches();
+          }}
+        />
+      )}
+
+      {isOwnerUser && isAdminUnlocked && editingReel && (
         <EditReelModal
           reel={editingReel}
           onClose={() => setEditingReel(null)}

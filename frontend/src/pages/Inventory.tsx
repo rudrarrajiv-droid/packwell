@@ -1,9 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, Package, ArrowDownToLine, ArrowUpFromLine, History, Calendar, Edit2, ListFilter, FileSpreadsheet, Printer, Trash2, AlertTriangle, Save, CheckSquare, CheckCircle2, X, RefreshCw, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
-import { getReels, getReelTransactions, updateReelTransactionDate, updateReelInwardDate, deleteReel, deleteMultipleReels, updateMultipleReelsRate, reconcileActiveReelReservations, type Reel } from '../lib/supabase/reelService';
+import { getReels, getReelTransactions, getReelTransactionsByReelId, updateReelTransactionDate, updateReelInwardDate, deleteReel, deleteMultipleReels, updateMultipleReelsRate, reconcileActiveReelReservations, type Reel } from '../lib/supabase/reelService';
 import { getAllJobCards } from '../lib/supabase/jobCardService';
 import ReservedJobCardDetailModal, { type ReelReservationInfo } from './inventory/ReservedJobCardDetailModal';
 import PrintableJobCard from './job-cards/PrintableJobCard';
@@ -12,6 +12,9 @@ import BulkInwardModal from './inventory/BulkInwardModal';
 import OutwardModal from './inventory/OutwardModal';
 import ReelHistoryModal from './inventory/ReelHistoryModal';
 import EditReelModal from './inventory/EditReelModal';
+import EditReelTransactionModal from './inventory/EditReelTransactionModal';
+import { SalaryVaultPinGate } from './salary/ConfidentialSalaryVault';
+import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
 import ExportButtons from '../components/ExportButtons';
 import JobFinderTab from './inventory/JobFinderTab';
 import ReverseCalculatorTab from './inventory/ReverseCalculatorTab';
@@ -32,6 +35,15 @@ export default function Inventory() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [historySelectedReel, setHistorySelectedReel] = useState<Reel | null>(null);
   const [editingReel, setEditingReel] = useState<Reel | null>(null);
+  const [editingTxContext, setEditingTxContext] = useState<{ reel: any; tx: any } | null>(null);
+  const [isInvAdminUnlocked, setIsInvAdminUnlocked] = useState(false);
+  const [pendingInvAdminTarget, setPendingInvAdminTarget] = useState<
+    | { kind: 'TX'; reel: any; tx: any }
+    | { kind: 'REEL'; reel: any }
+    | null
+  >(null);
+  const rowClickTimerRef = useRef<number | null>(null);
+  const isOwnerUser = isOwnerSalaryAdmin(user);
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
   const [isAuditHistoryOpen, setIsAuditHistoryOpen] = useState(false);
 
@@ -47,6 +59,52 @@ export default function Inventory() {
   const handleViewHistory = (reel: Reel) => {
     setHistorySelectedReel(reel);
     setIsHistoryOpen(true);
+  };
+
+  const syncAllInventoryCaches = async () => {
+    clearMonthlyConversionCache();
+    await Promise.all([
+      refetch(),
+      refetchTx(),
+      queryClient.invalidateQueries({ queryKey: ['reelTransactions'] }),
+      queryClient.invalidateQueries({ queryKey: ['mrReport'] }),
+      queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] }),
+      queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] }),
+      queryClient.invalidateQueries({ queryKey: ['dashboard-frozen-reels'] }),
+      queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
+    ]);
+  };
+
+  const handleSecretInvAction = (
+    target: { kind: 'TX'; reel: any; tx: any } | { kind: 'REEL'; reel: any }
+  ) => {
+    if (!isOwnerUser) return;
+    if (isInvAdminUnlocked) {
+      if (target.kind === 'TX') setEditingTxContext({ reel: target.reel, tx: target.tx });
+      else setEditingReel(target.reel);
+    } else {
+      setPendingInvAdminTarget(target);
+    }
+  };
+
+  const handleSecretPurchasedReelDoubleClick = async (reel: any) => {
+    if (!isOwnerUser) return;
+    let inwardTx = (transactions || []).find(
+      (t: any) => t.reelId === reel.id && t.type === 'INWARD'
+    );
+    if (!inwardTx) {
+      try {
+        const reelTxs = await getReelTransactionsByReelId(reel.id);
+        inwardTx = (reelTxs || []).find((t: any) => t.type === 'INWARD');
+      } catch (e) {
+        console.warn('Could not load inward tx for secret edit:', e);
+      }
+    }
+    if (inwardTx) {
+      handleSecretInvAction({ kind: 'TX', reel, tx: inwardTx });
+    } else {
+      handleSecretInvAction({ kind: 'REEL', reel });
+    }
   };
   const [summaryDetailConfig, setSummaryDetailConfig] = useState<{
     isOpen: boolean;
@@ -545,15 +603,6 @@ export default function Inventory() {
     } finally {
       setIsSavingRates(false);
     }
-  };
-
-  const promptDeleteSingleReel = (reel: any) => {
-    setReelDeleteConfirm({
-      isOpen: true,
-      reels: [reel],
-      title: `Delete Reel ${reel.reelNumber}`,
-      skippedConsumedCount: 0,
-    });
   };
 
   const promptDeleteSelectedReels = () => {
@@ -1360,17 +1409,16 @@ export default function Inventory() {
                   <th className="px-6 py-3 font-medium text-red-600">Consumed</th>
                   <th className="px-6 py-3 font-medium text-green-600">Balance</th>
                   <th className="px-6 py-3 font-medium">Inward Date</th>
-                  <th className="px-6 py-3 font-medium text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {purchasedReelsForDate.map((reel: any) => {
-                  const consumed = Math.max(0, (Number(reel.weight) || 0) - (Number(reel.currentBalance) || 0));
-                  const isConsumed = consumed > 0.1;
-                  const isReserved = (Number(reel.activeReservedWeight) || 0) > 0.1 || !!reel.reservedForJC;
-
                   return (
-                    <tr key={reel.id} className={cn("hover:bg-muted/50 transition-colors group", selectedPurchaseReelIds.includes(reel.id) && "bg-blue-50/40 dark:bg-blue-950/20")}>
+                    <tr
+                      key={reel.id}
+                      onDoubleClick={() => handleSecretPurchasedReelDoubleClick(reel)}
+                      className={cn("hover:bg-muted/50 transition-colors group select-none", selectedPurchaseReelIds.includes(reel.id) && "bg-blue-50/40 dark:bg-blue-950/20")}
+                    >
                       {hasRole('ADMIN') && (
                         <td className="w-10 px-4 py-4 text-center">
                           <input
@@ -1413,7 +1461,9 @@ export default function Inventory() {
                         {Math.round(reel.weight)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}
                       </td>
                       <td className="px-6 py-4 text-red-600">
-                        {consumed > 0 ? `${Math.round(consumed)} ${reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}` : '-'}
+                        {Math.max(0, (Number(reel.weight) || 0) - (Number(reel.currentBalance) || 0)) > 0
+                          ? `${Math.round(Math.max(0, (Number(reel.weight) || 0) - (Number(reel.currentBalance) || 0)))} ${reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}`
+                          : '-'}
                       </td>
                       <td className="px-6 py-4 font-bold text-green-600">
                         {Math.round(reel.currentBalance)} {reel.paperType === 'HDPE' ? 'Mtr' : 'Kg'}
@@ -1421,48 +1471,12 @@ export default function Inventory() {
                       <td className="px-6 py-4 text-muted-foreground">
                         {reel.inwardDate ? new Date(reel.inwardDate).toLocaleDateString('en-IN') : '-'}
                       </td>
-                      <td className="px-6 py-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingReel(reel)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary/10 text-primary hover:bg-primary hover:text-primary-foreground border border-primary/20 transition-all shadow-sm"
-                            title="Edit purchased reel specifications, weight, date or supplier"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            Edit
-                          </button>
-                          {hasRole('ADMIN') && (
-                            <button
-                              type="button"
-                              onClick={() => promptDeleteSingleReel(reel)}
-                              disabled={isConsumed || isReserved || isDeletingReels}
-                              className={cn(
-                                "inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-all shadow-sm",
-                                isConsumed || isReserved
-                                  ? "bg-muted text-muted-foreground border-border cursor-not-allowed opacity-40"
-                                  : "bg-red-50 text-red-700 hover:bg-red-600 hover:text-white border-red-200"
-                              )}
-                              title={
-                                isConsumed
-                                  ? `Cannot delete: Consumed (${Math.round(consumed)} Kg)`
-                                  : isReserved
-                                  ? "Cannot delete: Reserved for Job Card"
-                                  : "Delete this reel from inventory"
-                              }
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              Delete
-                            </button>
-                          )}
-                        </div>
-                      </td>
                     </tr>
                   );
                 })}
                 {purchasedReelsForDate.length === 0 && (
                   <tr>
-                    <td colSpan={hasRole('ADMIN') ? 10 : 9} className="px-6 py-12 text-center text-muted-foreground">
+                    <td colSpan={hasRole('ADMIN') ? 9 : 8} className="px-6 py-12 text-center text-muted-foreground">
                       <Package className="w-12 h-12 mx-auto text-muted mb-3" />
                       <p>No purchased reels found for {new Date(reportDate).toLocaleDateString('en-IN')}.</p>
                     </td>
@@ -1481,7 +1495,7 @@ export default function Inventory() {
                         : `${purchasedTotalWeight.toLocaleString()} Kg`}
                     </td>
                     <td colSpan={2} className="px-6 py-3.5 text-green-700 text-base">₹{Math.round(purchasedTotalValue).toLocaleString()}</td>
-                    <td colSpan={2} className="px-6 py-3.5 text-right text-muted-foreground text-xs">{purchasedReelsForDate.length} Reels</td>
+                    <td className="px-6 py-3.5 text-right text-muted-foreground text-xs">{purchasedReelsForDate.length} Reels</td>
                   </tr>
                 </tfoot>
               )}
@@ -1499,7 +1513,18 @@ export default function Inventory() {
               </thead>
               <tbody className="divide-y divide-border">
                 {issuedReportData.map((row: any, i: number) => (
-                  <tr key={i} className="hover:bg-muted/50 transition-colors">
+                  <tr
+                    key={i}
+                    onDoubleClick={() => {
+                      if (!isOwnerUser) return;
+                      setSummaryDetailConfig({
+                        isOpen: true,
+                        date: reportDate,
+                        type: activeTab === 'PURCHASE_REPORT' ? 'INWARD' : 'OUTWARD',
+                      });
+                    }}
+                    className="hover:bg-muted/50 transition-colors select-none"
+                  >
                     <td className="px-6 py-4 font-bold text-foreground">{row.type}</td>
                     <td className="px-6 py-4 font-medium">{row.size}"</td>
                     <td className="px-6 py-4 font-medium">{row.type === 'HDPE' ? '-' : row.bf}</td>
@@ -1568,7 +1593,6 @@ export default function Inventory() {
                     </th>
                   )}
                   <th className="px-6 py-3 font-medium">Date</th>
-                  <th className="px-6 py-3 font-medium text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -1580,8 +1604,26 @@ export default function Inventory() {
                   return (
                     <tr 
                       key={reel.id} 
-                      className={cn("hover:bg-muted/50 transition-colors cursor-pointer group", selectedActiveReelIds.includes(reel.id) && "bg-blue-50/40 dark:bg-blue-950/20")}
-                      onClick={() => handleViewHistory(reel)}
+                      className={cn("hover:bg-muted/50 transition-colors cursor-pointer group select-none", selectedActiveReelIds.includes(reel.id) && "bg-blue-50/40 dark:bg-blue-950/20")}
+                      onClick={() => {
+                        if (!isOwnerUser) {
+                          handleViewHistory(reel);
+                          return;
+                        }
+                        if (rowClickTimerRef.current) window.clearTimeout(rowClickTimerRef.current);
+                        rowClickTimerRef.current = window.setTimeout(() => {
+                          handleViewHistory(reel);
+                          rowClickTimerRef.current = null;
+                        }, 210);
+                      }}
+                      onDoubleClick={() => {
+                        if (!isOwnerUser) return;
+                        if (rowClickTimerRef.current) {
+                          window.clearTimeout(rowClickTimerRef.current);
+                          rowClickTimerRef.current = null;
+                        }
+                        handleSecretInvAction({ kind: 'REEL', reel });
+                      }}
                     >
                       {hasRole('ADMIN') && (
                         <td className="w-10 px-4 py-4 text-center" onClick={(e) => e.stopPropagation()}>
@@ -1716,23 +1758,12 @@ export default function Inventory() {
                       <td className="px-6 py-4 text-muted-foreground">
                         {reel.inwardDate ? new Date(reel.inwardDate).toLocaleDateString('en-IN') : '-'}
                       </td>
-                      <td className="px-6 py-4 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); setEditingReel(reel); }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-md bg-secondary text-secondary-foreground hover:bg-primary hover:text-primary-foreground border border-border hover:border-primary transition-all"
-                          title="Edit reel purchase details"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          Edit
-                        </button>
-                      </td>
                     </tr>
                   );
                 })}
                 {sortedAndFilteredReels.length === 0 && (
                   <tr>
-                    <td colSpan={(hasRole('ADMIN') ? 10 : 9) + (activeTab === 'ACTIVE' ? 1 : 0)} className="px-6 py-12 text-center text-muted-foreground">
+                    <td colSpan={(hasRole('ADMIN') ? 9 : 8) + (activeTab === 'ACTIVE' ? 1 : 0)} className="px-6 py-12 text-center text-muted-foreground">
                       <Package className="w-12 h-12 mx-auto text-muted mb-3" />
                       <p>No {activeTab === 'EMPTY' ? 'empty' : 'active'} reels found.</p>
                     </td>
@@ -1779,23 +1810,45 @@ export default function Inventory() {
         />
       )}
 
-      {editingReel && (
+      {isOwnerUser && pendingInvAdminTarget && (
+        <div className="fixed inset-0 z-[135] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md">
+            <SalaryVaultPinGate
+              compactTitle={`Unlock Reel #${pendingInvAdminTarget.reel?.reelNumber || ''} Admin Edit`}
+              onUnlocked={() => {
+                setIsInvAdminUnlocked(true);
+                if (pendingInvAdminTarget.kind === 'TX') {
+                  setEditingTxContext({ reel: pendingInvAdminTarget.reel, tx: pendingInvAdminTarget.tx });
+                } else {
+                  setEditingReel(pendingInvAdminTarget.reel);
+                }
+                setPendingInvAdminTarget(null);
+              }}
+              onCancel={() => setPendingInvAdminTarget(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {isOwnerUser && isInvAdminUnlocked && editingTxContext && (
+        <EditReelTransactionModal
+          reel={editingTxContext.reel}
+          tx={editingTxContext.tx}
+          onClose={() => setEditingTxContext(null)}
+          onSuccess={async () => {
+            setEditingTxContext(null);
+            await syncAllInventoryCaches();
+          }}
+        />
+      )}
+
+      {isOwnerUser && isInvAdminUnlocked && editingReel && (
         <EditReelModal
           reel={editingReel}
           onClose={() => setEditingReel(null)}
           onSuccess={async () => {
             setEditingReel(null);
-            clearMonthlyConversionCache();
-            await Promise.all([
-              refetch(),
-              refetchTx(),
-              queryClient.invalidateQueries({ queryKey: ['reelTransactions'] }),
-              queryClient.invalidateQueries({ queryKey: ['mrReport'] }),
-              queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] }),
-              queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] }),
-              queryClient.invalidateQueries({ queryKey: ['dashboard-frozen-reels'] }),
-              queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
-            ]);
+            await syncAllInventoryCaches();
           }}
         />
       )}
@@ -1862,6 +1915,7 @@ export default function Inventory() {
         onOpenFullHistory={(reel) => {
           handleViewHistory(reel);
         }}
+        onSecretDoubleClickTx={(reel, tx) => handleSecretInvAction({ kind: 'TX', reel, tx })}
       />
 
       {/* Delete Reel Confirmation Modal */}
