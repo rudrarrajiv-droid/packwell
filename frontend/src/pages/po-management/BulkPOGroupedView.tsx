@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   ChevronDown, ChevronRight, Calendar, Sparkles, Layers, Truck,
-  Printer, CheckCircle2, Trash2, Lock, Share2, Check, Flame, Package
+  Printer, Lock, Share2, Check, Flame, Package
 } from 'lucide-react';
 import {
   getScheduleAlertInfo,
@@ -79,16 +79,12 @@ interface BulkPOGroup {
 
 interface BulkPOGroupedViewProps {
   items: EnrichedPOItem[];
-  isAdmin: boolean;
-  closingPoId: string | null;
-  deletingPoId: string | null;
   onOpenSchedule: (po: EnrichedPOItem) => void;
   onCreatePartJC: (po: EnrichedPOItem, schedule?: PODeliverySchedule | null) => void;
   onOpenRM: (po: EnrichedPOItem) => void;
   onPrintJC: (jc: any) => void;
+  onSecretDoubleClickPo?: (po: EnrichedPOItem) => void;
   onDispatch: (po: EnrichedPOItem) => void;
-  onClosePo: (po: EnrichedPOItem) => void;
-  onDeletePo: (po: EnrichedPOItem) => void;
 }
 
 export function formatIndianCurrencyCompact(val: number): string {
@@ -100,16 +96,12 @@ export function formatIndianCurrencyCompact(val: number): string {
 
 export default function BulkPOGroupedView({
   items,
-  isAdmin,
-  closingPoId,
-  deletingPoId,
   onOpenSchedule,
   onCreatePartJC,
   onOpenRM,
   onPrintJC,
+  onSecretDoubleClickPo,
   onDispatch,
-  onClosePo,
-  onDeletePo,
 }: BulkPOGroupedViewProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [copiedGroupKey, setCopiedGroupKey] = useState<string | null>(null);
@@ -245,7 +237,14 @@ export default function BulkPOGroupedView({
                 </button>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2.5 py-0.5 rounded-lg bg-primary text-primary-foreground font-mono font-black text-xs shadow-2xs">
+                    <span
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        const targetPo = group.items.find((it) => !it.isDeleted);
+                        if (targetPo) onSecretDoubleClickPo?.(targetPo);
+                      }}
+                      className="px-2.5 py-0.5 rounded-lg bg-primary text-primary-foreground font-mono font-black text-xs shadow-2xs select-none"
+                    >
                       PO #{group.poNo}
                     </span>
                     <span className="font-black text-foreground text-sm sm:text-base truncate">
@@ -330,7 +329,12 @@ export default function BulkPOGroupedView({
                         {/* Item Info & Schedule Trigger */}
                         <div className="lg:col-span-3 min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-black text-foreground text-sm leading-snug">
+                            <span
+                              onDoubleClick={() => {
+                                if (!po.isDeleted) onSecretDoubleClickPo?.(po);
+                              }}
+                              className="font-black text-foreground text-sm leading-snug select-none"
+                            >
                               {po.productName}
                             </span>
                             {!po.isDeleted && po.schedules.length === 0 && (
@@ -498,30 +502,6 @@ export default function BulkPOGroupedView({
                                 <Truck className="w-3.5 h-3.5" />
                                 <span>Dispatch</span>
                               </button>
-
-                              {!po.isCompleted && (
-                                <button
-                                  type="button"
-                                  onClick={() => onClosePo(po)}
-                                  disabled={closingPoId === po.id}
-                                  className="p-1.5 text-muted-foreground hover:text-amber-600 hover:bg-amber-500/10 rounded-lg transition-colors"
-                                  title="Close PO / Mark NIL"
-                                >
-                                  <CheckCircle2 className="w-4 h-4" />
-                                </button>
-                              )}
-
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDeletePo(po)}
-                                  disabled={deletingPoId === po.id}
-                                  className="p-1.5 text-muted-foreground hover:text-red-600 hover:bg-red-500/10 rounded-lg transition-colors"
-                                  title="Delete PO"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
                             </>
                           )}
                         </div>

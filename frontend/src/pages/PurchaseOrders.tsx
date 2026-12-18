@@ -32,11 +32,14 @@ import {
 
 // Modals & Views
 import AddPOModal from './po-management/AddPOModal';
+import EditPOModal from './po-management/EditPOModal';
 import QuickDispatchModal from './po-management/QuickDispatchModal';
 import RMStatusModal from './po-management/RMStatusModal';
 import ManageScheduleModal from './po-management/ManageScheduleModal';
 import BulkPOGroupedView, { formatIndianCurrencyCompact, type EnrichedPOItem } from './po-management/BulkPOGroupedView';
 import ProductionRadarTab from './po-management/ProductionRadarTab';
+import { SalaryVaultPinGate } from './salary/ConfidentialSalaryVault';
+import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
 import { JobCardModal } from './JobCards';
 import ReelAllocationWizard from './job-cards/ReelAllocationWizard';
 import PrintableJobCard from './job-cards/PrintableJobCard';
@@ -153,6 +156,9 @@ export default function PurchaseOrders() {
 
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingPo, setEditingPo] = useState<EnrichedPOItem | null>(null);
+  const [isPoAdminUnlocked, setIsPoAdminUnlocked] = useState(false);
+  const [pendingAdminPo, setPendingAdminPo] = useState<EnrichedPOItem | null>(null);
   const [selectedPoForDispatch, setSelectedPoForDispatch] = useState<PurchaseOrder | null>(null);
   const [selectedPoForSchedule, setSelectedPoForSchedule] = useState<EnrichedPOItem | null>(null);
   const [jobCardLaunchContext, setJobCardLaunchContext] = useState<{
@@ -837,16 +843,19 @@ export default function PurchaseOrders() {
           ) : (
             <BulkPOGroupedView
               items={filteredOrders as EnrichedPOItem[]}
-              isAdmin={hasRole('ADMIN')}
-              closingPoId={closingPoId}
-              deletingPoId={deletingPoId}
               onOpenSchedule={(po) => setSelectedPoForSchedule(po)}
               onCreatePartJC={(po, schedule) => setJobCardLaunchContext({ po, schedule: schedule || null })}
               onOpenRM={(po) => setSelectedPoForRM(po as any)}
               onPrintJC={(jc) => setPrintingJobCard(jc)}
+              onSecretDoubleClickPo={(po) => {
+                if (!isOwnerSalaryAdmin(user) || po.isDeleted) return;
+                if (isPoAdminUnlocked) {
+                  setEditingPo(po);
+                } else {
+                  setPendingAdminPo(po);
+                }
+              }}
               onDispatch={(po) => setSelectedPoForDispatch(po as any)}
-              onClosePo={(po) => handleClosePo(po as any)}
-              onDeletePo={(po) => handleDeletePo(po)}
             />
           )
         ) : (
@@ -911,7 +920,19 @@ export default function PurchaseOrders() {
                       {/* PO No & Date */}
                       <td className="px-3.5 py-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-foreground text-sm">{po.poNo}</span>
+                          <span
+                            onDoubleClick={() => {
+                              if (!isOwnerSalaryAdmin(user) || po.isDeleted) return;
+                              if (isPoAdminUnlocked) {
+                                setEditingPo(po);
+                              } else {
+                                setPendingAdminPo(po);
+                              }
+                            }}
+                            className="font-bold text-foreground text-sm select-none"
+                          >
+                            {po.poNo}
+                          </span>
                           {(po.orderRefType === 'PI' || (po.poNo || '').toUpperCase().startsWith('PI-')) && (
                             <span className="px-1.5 py-0.5 text-[10px] font-black rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20">
                               PI
@@ -1069,30 +1090,6 @@ export default function PurchaseOrders() {
                               <Truck className="w-3.5 h-3.5" />
                               <span>Dispatch</span>
                             </button>
-
-                            {/* Close (NIL) */}
-                            {!po.isCompleted && (
-                              <button
-                                onClick={() => handleClosePo(po)}
-                                disabled={closingPoId === po.id}
-                                className="p-1 text-muted-foreground hover:text-amber-600 hover:bg-amber-500/10 rounded transition-colors"
-                                title="Mark PO as Closed / NIL"
-                              >
-                                <CheckCircle2 className="w-4 h-4" />
-                              </button>
-                            )}
-
-                            {/* Delete */}
-                            {hasRole('ADMIN') && (
-                              <button
-                                onClick={() => handleDeletePo(po)}
-                                disabled={deletingPoId === po.id}
-                                className="p-1 text-muted-foreground hover:text-red-600 hover:bg-red-500/10 rounded transition-colors"
-                                title="Delete PO"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
                           </div>
                         )}
                       </td>
@@ -1130,6 +1127,50 @@ export default function PurchaseOrders() {
           onSuccess={() => {
             setIsAddModalOpen(false);
             queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+          }}
+        />
+      )}
+
+      {/* Hidden Owner PIN Gate for Secret PO Edit / Close / Delete (RAJIV PAL only) */}
+      {isOwnerSalaryAdmin(user) && pendingAdminPo && (
+        <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md">
+            <SalaryVaultPinGate
+              compactTitle={`Unlock PO #${pendingAdminPo.poNo} Admin Controls`}
+              onUnlocked={() => {
+                setIsPoAdminUnlocked(true);
+                setEditingPo(pendingAdminPo);
+                setPendingAdminPo(null);
+              }}
+              onCancel={() => setPendingAdminPo(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Edit PO Modal (Owner PIN-Protected) */}
+      {isOwnerSalaryAdmin(user) && isPoAdminUnlocked && editingPo && (
+        <EditPOModal
+          po={editingPo}
+          onClose={() => setEditingPo(null)}
+          onClosePo={() => {
+            const target = editingPo;
+            setEditingPo(null);
+            handleClosePo(target as any);
+          }}
+          onDeletePo={() => {
+            const target = editingPo;
+            setEditingPo(null);
+            handleDeletePo(target);
+          }}
+          onSuccess={() => {
+            setEditingPo(null);
+            queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+            queryClient.invalidateQueries({ queryKey: ['deletedPurchaseOrders'] });
+            queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
+            queryClient.invalidateQueries({ queryKey: ['jobcards'] });
+            queryClient.invalidateQueries({ queryKey: ['job-costing'] });
+            queryClient.invalidateQueries({ queryKey: ['reels'] });
           }}
         />
       )}

@@ -1,6 +1,7 @@
 import { supabase } from './config';
 import { logActivity } from './activityLogService';
-import { deleteJobCardSoft } from './jobCardService';
+import { deleteJobCardSoft, updateJobCard } from './jobCardService';
+import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../corrugationUtils';
 
 export interface PurchaseOrder {
   id?: string;
@@ -672,6 +673,29 @@ export const updatePurchaseOrder = async (
     updatedBy: user,
   };
 
+  // Auto-recalculate PO status when quantities change (unless explicitly CLOSED/CANCELLED/DELETED)
+  const qtyFieldTouched =
+    Object.prototype.hasOwnProperty.call(updates, 'orderQty') ||
+    Object.prototype.hasOwnProperty.call(updates, 'inQty') ||
+    Object.prototype.hasOwnProperty.call(updates, 'outQty');
+  if (
+    qtyFieldTouched &&
+    !Object.prototype.hasOwnProperty.call(updates, 'status') &&
+    currentPurchaseOrder.status !== 'CANCELLED' &&
+    currentPurchaseOrder.status !== 'DELETED'
+  ) {
+    const newBal = (Number(nextPurchaseOrder.orderQty) || 0) + (Number(nextPurchaseOrder.inQty) || 0) - (Number(nextPurchaseOrder.outQty) || 0);
+    const outQty = Number(nextPurchaseOrder.outQty) || 0;
+    if (newBal <= 0 && (outQty > 0 || currentPurchaseOrder.status === 'CLOSED')) {
+      nextPurchaseOrder.status = 'CLOSED';
+    } else if (outQty > 0) {
+      nextPurchaseOrder.status = 'PARTIAL';
+    } else {
+      nextPurchaseOrder.status = 'OPEN';
+    }
+    updates.status = nextPurchaseOrder.status;
+  }
+
   const incomingRawData = (updates as any).raw_data || (updates as any).rawData || {};
   const rawData = {
     ...(existing.raw_data ?? {}),
@@ -783,6 +807,210 @@ export const updatePurchaseOrder = async (
   });
 
   return true;
+};
+
+export interface POSyncOptions {
+  oldOrderQty?: number;
+  oldProductId?: string;
+  syncJobCardIds?: string[];
+  syncScheduleId?: string | null;
+  selectedProduct?: any | null;
+}
+
+export const updatePurchaseOrderWithSync = async (
+  id: string,
+  updates: Partial<PurchaseOrder>,
+  user: string,
+  syncOptions: POSyncOptions = {}
+): Promise<{ syncedSchedules: number; syncedJobCards: number; syncedJobCardQtys: number }> => {
+  const poUpdates: Partial<PurchaseOrder> = { ...updates };
+  const qtyOrProductChanged =
+    (syncOptions.oldOrderQty !== undefined && Number(updates.orderQty) !== Number(syncOptions.oldOrderQty)) ||
+    (syncOptions.oldProductId !== undefined && (updates.productId || '') !== (syncOptions.oldProductId || ''));
+
+  if (qtyOrProductChanged) {
+    poUpdates.rawData = {
+      ...(updates.rawData || {}),
+      rmResolution: null,
+    };
+  }
+
+  await updatePurchaseOrder(id, poUpdates, user);
+
+  let syncedSchedules = 0;
+  let syncedJobCards = 0;
+  let syncedJobCardQtys = 0;
+  const now = new Date().toISOString();
+
+  // 1. Sync Delivery Schedules linked to this PO
+  try {
+    const { data: schedules, error: schedErr } = await supabase
+      .from('po_delivery_schedules')
+      .select('id, status, scheduled_qty, dispatched_qty')
+      .eq('po_id', id);
+
+    if (!schedErr && schedules && schedules.length > 0) {
+      for (const s of schedules) {
+        if (s.status === 'CANCELLED') continue;
+        const schedPatch: Record<string, any> = {
+          updated_by: user,
+          updated_at: now,
+        };
+        if (updates.poNo !== undefined) schedPatch.po_no = updates.poNo;
+        if (updates.customerName !== undefined) schedPatch.customer_name = updates.customerName;
+        if (updates.productId !== undefined) schedPatch.product_id = updates.productId;
+        if (updates.productName !== undefined) schedPatch.product_name = updates.productName;
+
+        if (
+          syncOptions.syncScheduleId &&
+          s.id === syncOptions.syncScheduleId &&
+          s.status !== 'DISPATCHED' &&
+          updates.orderQty !== undefined
+        ) {
+          schedPatch.scheduled_qty = Number(updates.orderQty) || 0;
+        }
+
+        const { error: updSchedErr } = await supabase
+          .from('po_delivery_schedules')
+          .update(schedPatch)
+          .eq('id', s.id);
+        if (!updSchedErr) syncedSchedules++;
+      }
+    }
+  } catch (err) {
+    console.warn('Could not sync PO delivery schedules (non-blocking):', err);
+  }
+
+  // 2. Sync linked Job Cards (metadata always; qty & paper specs for selected non-completed JCs)
+  const { data: linkedJcs, error: jcErr } = await supabase
+    .from('job_cards')
+    .select('firestore_document_id, job_card_no, status, is_archived, deleted_at, order_qty, product_snapshot, raw_data')
+    .eq('po_id_raw', id);
+
+  if (!jcErr && linkedJcs && linkedJcs.length > 0) {
+    const syncIdSet = new Set(syncOptions.syncJobCardIds || []);
+    const newQty = Number(updates.orderQty) || 0;
+
+    for (const row of linkedJcs) {
+      if (row.status === 'DELETED' || row.is_archived || row.deleted_at) continue;
+
+      const jcId = row.firestore_document_id;
+      const isCompleted = String(row.status || '').toUpperCase() === 'COMPLETED';
+      const jcUpdates: Record<string, any> = {};
+
+      if (updates.poNo !== undefined) jcUpdates.poNo = updates.poNo;
+      if (updates.customerId !== undefined && updates.customerId) jcUpdates.customerId = updates.customerId;
+      if (updates.customerName !== undefined) jcUpdates.customerName = updates.customerName;
+      if (updates.productId !== undefined && updates.productId) jcUpdates.productId = updates.productId;
+      if (updates.productName !== undefined) jcUpdates.productName = updates.productName;
+
+      if (!isCompleted && syncIdSet.has(jcId) && newQty > 0) {
+        const prevSnap = (row.product_snapshot || row.raw_data?.productSnapshot || {}) as Record<string, any>;
+        const prod = syncOptions.selectedProduct;
+        const baseLayers = Array.isArray(prod?.layers) && prod.layers.length > 0
+          ? prod.layers
+          : (Array.isArray(prevSnap.layers) ? prevSnap.layers : []);
+
+        const ups = Number(prod?.ups ?? prevSnap.ups) > 0 ? Number(prod?.ups ?? prevSnap.ups) : 1;
+        const reelSize = Number(prod?.reelSize ?? prevSnap.reelSize) || 0;
+        const cutSize = Number(prod?.cutSize ?? prevSnap.cutSize) || 0;
+        const ply = Number(prod?.ply ?? prevSnap.ply ?? baseLayers.length) || 3;
+        const flute = String(prod?.flute ?? prevSnap.flute ?? '');
+        const noOfPaper = Math.ceil(newQty / ups);
+
+        let totalWeight = 0;
+        const recalculatedLayers = baseLayers.map((layer: any, idx: number) => {
+          const prevLayer = Array.isArray(prevSnap.layers) ? prevSnap.layers[idx] : null;
+          const preservedAlloc = (!prod || String(updates.productId || '') === String(syncOptions.oldProductId || ''))
+            ? {
+                ...(prevLayer?.allocatedReels ? { allocatedReels: prevLayer.allocatedReels } : {}),
+                ...(prevLayer?.allocatedReelNumber ? { allocatedReelNumber: prevLayer.allocatedReelNumber } : {}),
+                ...(prevLayer?.allocatedReelWeight !== undefined ? { allocatedReelWeight: prevLayer.allocatedReelWeight } : {}),
+                ...(prevLayer?.allocatedWeight !== undefined ? { allocatedWeight: prevLayer.allocatedWeight } : {}),
+              }
+            : {};
+
+          if (isHdpeLayer(layer)) {
+            const hdpeCalc = calculateHdpeConsumption(cutSize, ups, newQty, reelSize);
+            return {
+              ...layer,
+              ...preservedAlloc,
+              layerName: layer.layerName || layer.name || `Layer ${idx + 1}`,
+              gsm: 90,
+              bf: '',
+              unit: 'Mtr',
+              perBoxConsumption: hdpeCalc.perBoxMtr,
+              calculatedWeight: hdpeCalc.totalMtr,
+              requiredWeight: hdpeCalc.totalMtr,
+            };
+          }
+
+          const gsmVal = Number(layer.gsm) || 0;
+          const w =
+            reelSize > 0 && cutSize > 0 && gsmVal > 0 && noOfPaper > 0
+              ? calculateLayerWeight(reelSize, cutSize, gsmVal, noOfPaper, layer, idx, flute)
+              : 0;
+          totalWeight += w;
+
+          return {
+            ...layer,
+            ...preservedAlloc,
+            layerName: layer.layerName || layer.name || `Layer ${idx + 1}`,
+            gsm: gsmVal,
+            unit: 'Kg',
+            calculatedWeight: w,
+            requiredWeight: w,
+          };
+        });
+
+        totalWeight = Math.round(totalWeight * 100) / 100;
+        const oneBoxWeight = newQty > 0 ? Math.round((totalWeight / newQty) * 100) / 100 : 0;
+
+        jcUpdates.orderQty = newQty;
+        jcUpdates.quantity = newQty;
+        jcUpdates.totalWeight = totalWeight;
+        jcUpdates.oneBoxWeight = oneBoxWeight;
+        jcUpdates.paperQuantity = noOfPaper;
+        jcUpdates.plyQuantity = noOfPaper;
+        jcUpdates.productSnapshot = {
+          ...prevSnap,
+          ups,
+          reelSize,
+          cutSize,
+          ply,
+          flute,
+          ...(prod ? {
+            dimensions: {
+              length: Number(prod.length ?? prevSnap.dimensions?.length ?? 0),
+              width: Number(prod.width ?? prevSnap.dimensions?.width ?? 0),
+              height: Number(prod.height ?? prevSnap.dimensions?.height ?? 0),
+            },
+          } : {}),
+          layers: recalculatedLayers,
+        };
+        jcUpdates.costingData = null;
+
+        try {
+          localStorage.removeItem(`packwell_job_costing_${jcId}`);
+        } catch {
+          // ignore storage errors
+        }
+
+        syncedJobCardQtys++;
+      }
+
+      if (Object.keys(jcUpdates).length > 0) {
+        await updateJobCard(jcId, jcUpdates, user, {
+          skipReelTransaction: true,
+          log: true,
+          logAction: 'PO_EDIT_SYNC',
+        });
+        syncedJobCards++;
+      }
+    }
+  }
+
+  return { syncedSchedules, syncedJobCards, syncedJobCardQtys };
 };
 
 export const deletePurchaseOrder = async (
