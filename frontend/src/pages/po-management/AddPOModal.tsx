@@ -1,10 +1,16 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Plus, Trash2, Loader2, Search, ChevronDown, Sparkles, Building2, Package, Check, Info } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { X, Plus, Trash2, Loader2, Search, ChevronDown, Sparkles, Building2, Package, Check, Info, Bell, AlertTriangle } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getProducts, createProduct } from '../../lib/supabase/productService';
 import { getCustomers, createCustomer } from '../../lib/supabase/customerService';
-import { createPurchaseOrders, purchaseOrderNumberExists, getExistingPOInfo, getNextPINumber, type ExistingPOInfo, getPendingPOsForCustomerAndProducts, bulkCloseCustomerPOs, getPurchaseOrderBalance, type PurchaseOrder } from '../../lib/supabase/purchaseOrderService';
+import { createPurchaseOrders, purchaseOrderNumberExists, getExistingPOInfo, getNextPINumber, type ExistingPOInfo, getPendingPOsForCustomerAndProducts, bulkCloseCustomerPOs, getPurchaseOrderBalance, getPurchaseOrders, type PurchaseOrder } from '../../lib/supabase/purchaseOrderService';
+import { getReels } from '../../lib/supabase/reelService';
+import { getFinishGoods } from '../../lib/supabase/finishGoodService';
+import { getAllJobCards } from '../../lib/supabase/jobCardService';
+import { getReorderConfig, buildReelSpecKey } from '../../lib/supabase/reorderLevelService';
+import { computeReorderAnalysis, type SpecAnalysisRow } from '../../lib/reorderEngine';
 import { useAuth } from '../../contexts/AuthContext';
 import { cn, getCustomerDisplayLabel } from '../../lib/utils';
 import RMStatusPanel from './RMStatusPanel';
@@ -633,6 +639,7 @@ export default function AddPOModal({
   initialCustomerId?: string;
 }) {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const [orderRefType, setOrderRefType] = useState<'PO' | 'PI'>(() =>
@@ -689,6 +696,7 @@ export default function AddPOModal({
   const [pendingOldPOs, setPendingOldPOs] = useState<PurchaseOrder[]>([]);
   const [showConfirmNil, setShowConfirmNil] = useState(false);
   const [validatedDataToSave, setValidatedDataToSave] = useState<any[]>([]);
+  const [postSaveReorderAlerts, setPostSaveReorderAlerts] = useState<SpecAnalysisRow[]>([]);
 
   // Refs for qty inputs — used for Enter-key auto-add-row
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -965,6 +973,62 @@ export default function AddPOModal({
         );
       }
       await createPurchaseOrders(poToCreate, user?.name || 'System');
+
+      // Check Reorder Level warnings for newly added PO specs
+      try {
+        const reorderCfg = await queryClient.fetchQuery({
+          queryKey: ['reelReorderConfig'],
+          queryFn: getReorderConfig,
+          staleTime: 60000,
+        });
+        if (reorderCfg && Object.keys(reorderCfg.rules || {}).length > 0) {
+          const [reelsData, existingPOsData, fgData, jcData] = await Promise.all([
+            queryClient.fetchQuery({ queryKey: ['reels'], queryFn: () => getReels() as Promise<any[]>, staleTime: 30000 }),
+            queryClient.fetchQuery({ queryKey: ['purchaseOrders'], queryFn: () => getPurchaseOrders(), staleTime: 30000 }),
+            queryClient.fetchQuery({ queryKey: ['finishGoods'], queryFn: () => getFinishGoods() as Promise<any[]>, staleTime: 30000 }),
+            queryClient.fetchQuery({ queryKey: ['jobcards'], queryFn: () => getAllJobCards(), staleTime: 30000 }),
+          ]);
+
+          const closedIds = shouldNilOld ? new Set(pendingOldPOs.map(p => p.id)) : new Set<string>();
+          const activeExistingPOs = (existingPOsData || []).filter((p: any) => !closedIds.has(p.id));
+          const analysis = computeReorderAnalysis({
+            reels: reelsData || [],
+            purchaseOrders: activeExistingPOs,
+            products: dbProducts || [],
+            finishGoods: fgData || [],
+            jobCards: jcData || [],
+            reorderConfig: reorderCfg,
+            extraDraftPOs: poToCreate.map((p, i) => ({ ...p, id: `__NEW_PO_${i}__` })),
+          });
+
+          const newPoSpecKeys = new Set<string>();
+          for (const poItem of poToCreate) {
+            const prod = (dbProducts || []).find((p: any) => p.id === poItem.productId);
+            if (!prod || !Array.isArray(prod.layers)) continue;
+            const rSize = Number(prod.reelSize) || 0;
+            prod.layers.forEach((l: any) => {
+              newPoSpecKeys.add(buildReelSpecKey(l.paperType, rSize, l.bf, l.gsm));
+            });
+          }
+
+          const alerts = analysis.rows.filter(
+            (r) =>
+              newPoSpecKeys.has(r.specKey) &&
+              r.reorderLevel > 0 &&
+              (r.status === 'CRITICAL' || r.status === 'REORDER')
+          );
+
+          if (alerts.length > 0) {
+            await queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+            setPostSaveReorderAlerts(alerts);
+            setIsSubmitting(false);
+            return;
+          }
+        }
+      } catch (alertErr) {
+        console.warn('Reorder check after PO save skipped:', alertErr);
+      }
+
       onSuccess();
     } catch (error: any) {
       console.error("Error saving PO:", error);
@@ -1380,6 +1444,84 @@ export default function AddPOModal({
             }
           }}
         />
+      )}
+
+      {/* Post-Save Paper Reorder Warning Modal */}
+      {postSaveReorderAlerts.length > 0 && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-[210] p-4 animate-fade-in">
+          <div className="bg-card w-full max-w-xl rounded-2xl shadow-2xl border-2 border-amber-500 overflow-hidden">
+            <div className="p-5 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-500 text-white shrink-0">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-foreground">
+                  PO Saved — Paper Reorder Warning!
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  FG Stock &amp; Open POs ke baad ye paper specs Reorder Level (ROL) par ya usse kam ho gaye hain. Mill order lagayein:
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-2.5 max-h-[340px] overflow-y-auto">
+              {postSaveReorderAlerts.map((row) => (
+                <div
+                  key={row.specKey}
+                  className={cn(
+                    'p-3 rounded-xl border text-xs space-y-1',
+                    row.status === 'CRITICAL'
+                      ? 'bg-red-50/70 border-red-300 dark:bg-red-950/20'
+                      : 'bg-amber-50/70 border-amber-300 dark:bg-amber-950/20'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-sm text-foreground flex items-center gap-1.5">
+                      <AlertTriangle className={cn('w-4 h-4', row.status === 'CRITICAL' ? 'text-red-600' : 'text-amber-600')} />
+                      {row.label}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white">
+                      Suggested Order: {row.netSuggestedOrderQty.toLocaleString('en-IN')} {row.unit}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3">
+                    <span>Free Stock: <b className="text-foreground">{Math.round(row.freeStock)} {row.unit}</b></span>
+                    <span>Open PO Net Need: <b className="text-foreground">{Math.round(row.openPoNetNeed)} {row.unit}</b></span>
+                    <span>
+                      Projected Bal: <b className={row.projectedBalance < 0 ? 'text-red-600' : 'text-amber-700'}>{Math.round(row.projectedBalance)} {row.unit}</b>
+                    </span>
+                    <span>ROL: <b>{row.reorderLevel} {row.unit}</b></span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="p-4 border-t border-border bg-muted/20 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPostSaveReorderAlerts([]);
+                  onSuccess();
+                }}
+                className="px-4 py-2 rounded-xl border border-border text-xs font-bold hover:bg-muted cursor-pointer"
+              >
+                OK, Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPostSaveReorderAlerts([]);
+                  onSuccess();
+                  navigate('/inventory?tab=REORDER_WATCH');
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 cursor-pointer flex items-center gap-1.5"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                Open Reorder Watch &amp; Mark Ordered
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

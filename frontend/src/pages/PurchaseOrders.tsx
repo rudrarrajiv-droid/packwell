@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useNavigate } from 'react-router-dom';
 import {
   Plus, Search, Download, Trash2, CheckCircle2, Clock, AlertTriangle,
   Layers, Truck, Sparkles, Filter, X, ChevronRight, FileText, Check, AlertCircle, Eye,
-  Lock, Printer, Calendar, Flame, LayoutGrid, List, IndianRupee
+  Lock, Printer, Calendar, Flame, LayoutGrid, List, IndianRupee, Bell
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../contexts/AuthContext';
@@ -19,6 +19,9 @@ import {
 import { getCustomers } from '../lib/supabase/customerService';
 import { getProducts } from '../lib/supabase/productService';
 import { getReels } from '../lib/supabase/reelService';
+import { getFinishGoods } from '../lib/supabase/finishGoodService';
+import { getReorderConfig } from '../lib/supabase/reorderLevelService';
+import { computeReorderAnalysis } from '../lib/reorderEngine';
 import { executeJobCardTransaction, updateJobCard, getAllJobCards } from '../lib/supabase/jobCardService';
 import { exportToExcel } from '../lib/exportUtils';
 import { cn } from '../lib/utils';
@@ -145,6 +148,7 @@ export function getDeliveryAlert(deliveryDateStr?: string | null, isCompleted?: 
 
 export default function PurchaseOrders() {
   const { user, hasRole } = useAuth();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const outletContext = useOutletContext<{ headerSlotEl?: HTMLDivElement | null } | null>();
 
@@ -212,6 +216,35 @@ export default function PurchaseOrders() {
     queryKey: ['poDeliverySchedules'],
     queryFn: () => getPODeliverySchedules(),
   });
+
+  const { data: reorderConfig } = useQuery({
+    queryKey: ['reelReorderConfig'],
+    queryFn: getReorderConfig,
+    staleTime: 60000,
+  });
+
+  const hasConfiguredRol = Boolean(
+    reorderConfig && Object.keys(reorderConfig.rules || {}).length > 0
+  );
+
+  const { data: finishGoods = [] } = useQuery({
+    queryKey: ['finishGoods'],
+    queryFn: () => getFinishGoods() as Promise<any[]>,
+    enabled: hasConfiguredRol,
+    staleTime: 60000,
+  });
+
+  const reorderAlertCount = useMemo(() => {
+    if (!hasConfiguredRol || !reorderConfig) return 0;
+    return computeReorderAnalysis({
+      reels,
+      purchaseOrders,
+      products,
+      finishGoods,
+      jobCards: allJobCards,
+      reorderConfig,
+    }).summary.totalAlertCount;
+  }, [hasConfiguredRol, reorderConfig, reels, purchaseOrders, products, finishGoods, allJobCards]);
 
   const activeCustomers = useMemo(() => {
     return customers.filter((c: any) =>
@@ -712,6 +745,18 @@ export default function PurchaseOrders() {
           </div>
 
           <div className="flex items-center gap-2">
+            {reorderAlertCount > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate('/inventory?tab=REORDER_WATCH')}
+                className="px-2.5 py-1.5 text-xs font-black rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 transition-colors flex items-center gap-1.5 shadow-2xs animate-pulse"
+                title="View Paper Specs at or below Reorder Level"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>{reorderAlertCount} Reorder {reorderAlertCount === 1 ? 'Alert' : 'Alerts'}</span>
+              </button>
+            )}
+
             <button
               onClick={handleExportExcel}
               className="px-3 py-1.5 text-xs font-bold rounded-lg border border-border bg-card hover:bg-muted text-foreground transition-colors flex items-center gap-1.5 shadow-2xs"

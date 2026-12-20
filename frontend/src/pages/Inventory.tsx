@@ -1,10 +1,17 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Search, Package, ArrowDownToLine, ArrowUpFromLine, History, Calendar, Edit2, ListFilter, FileSpreadsheet, Printer, Trash2, AlertTriangle, Save, CheckSquare, CheckCircle2, X, RefreshCw, Lock } from 'lucide-react';
+import { Search, Package, ArrowDownToLine, ArrowUpFromLine, History, Calendar, Edit2, ListFilter, FileSpreadsheet, Printer, Trash2, AlertTriangle, Save, CheckSquare, CheckCircle2, X, RefreshCw, Lock, Bell } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../contexts/AuthContext';
 import { getReels, getReelTransactions, getReelTransactionsByReelId, updateReelTransactionDate, updateReelInwardDate, deleteReel, deleteMultipleReels, updateMultipleReelsRate, reconcileActiveReelReservations, type Reel } from '../lib/supabase/reelService';
 import { getAllJobCards } from '../lib/supabase/jobCardService';
+import { getPurchaseOrders } from '../lib/supabase/purchaseOrderService';
+import { getProducts } from '../lib/supabase/productService';
+import { getFinishGoods } from '../lib/supabase/finishGoodService';
+import { getReorderConfig } from '../lib/supabase/reorderLevelService';
+import { computeReorderAnalysis } from '../lib/reorderEngine';
+import ReorderWatchTab from './inventory/ReorderWatchTab';
 import ReservedJobCardDetailModal, { type ReelReservationInfo } from './inventory/ReservedJobCardDetailModal';
 import PrintableJobCard from './job-cards/PrintableJobCard';
 import { downloadJobCardPDF } from '../lib/jobCardPdfService';
@@ -29,7 +36,26 @@ import { clearMonthlyConversionCache } from '../lib/conversionCostService';
 export default function Inventory() {
   const { user, hasRole } = useAuth();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'ISSUED_REPORT' | 'PURCHASE_REPORT' | 'MONTHLY_SUMMARY' | 'JOB_FINDER' | 'REVERSE_CALC'>('ACTIVE');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'ISSUED_REPORT' | 'PURCHASE_REPORT' | 'MONTHLY_SUMMARY' | 'JOB_FINDER' | 'REVERSE_CALC' | 'REORDER_WATCH'>(() =>
+    tabParam === 'REORDER_WATCH' ? 'REORDER_WATCH' : 'ACTIVE'
+  );
+
+  useEffect(() => {
+    if (tabParam === 'REORDER_WATCH') {
+      setActiveTab('REORDER_WATCH');
+    }
+  }, [tabParam]);
+
+  const handleSelectTab = (tab: typeof activeTab) => {
+    setActiveTab(tab);
+    if (tab === 'REORDER_WATCH') {
+      setSearchParams({ tab: 'REORDER_WATCH' });
+    } else if (searchParams.has('tab')) {
+      setSearchParams({});
+    }
+  };
   const [isBulkInwardOpen, setIsBulkInwardOpen] = useState(false);
   const [isOutwardOpen, setIsOutwardOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -145,6 +171,49 @@ export default function Inventory() {
     queryKey: ['jobcards'],
     queryFn: () => getAllJobCards(),
   });
+
+  const { data: reorderConfig } = useQuery({
+    queryKey: ['reelReorderConfig'],
+    queryFn: getReorderConfig,
+    staleTime: 60000,
+  });
+
+  const hasAnyReorderRules = Boolean(
+    reorderConfig && Object.keys(reorderConfig.rules || {}).length > 0
+  );
+
+  const { data: poForReorder = [] } = useQuery({
+    queryKey: ['purchaseOrders'],
+    queryFn: () => getPurchaseOrders(),
+    enabled: hasAnyReorderRules,
+    staleTime: 60000,
+  });
+
+  const { data: productsForReorder = [] } = useQuery({
+    queryKey: ['products'],
+    queryFn: () => getProducts() as Promise<any[]>,
+    enabled: hasAnyReorderRules,
+    staleTime: 60000,
+  });
+
+  const { data: fgForReorder = [] } = useQuery({
+    queryKey: ['finishGoods'],
+    queryFn: () => getFinishGoods() as Promise<any[]>,
+    enabled: hasAnyReorderRules,
+    staleTime: 60000,
+  });
+
+  const reorderAlertCount = useMemo(() => {
+    if (!hasAnyReorderRules || !reorderConfig) return 0;
+    return computeReorderAnalysis({
+      reels,
+      purchaseOrders: poForReorder,
+      products: productsForReorder,
+      finishGoods: fgForReorder,
+      jobCards,
+      reorderConfig,
+    }).summary.totalAlertCount;
+  }, [hasAnyReorderRules, reorderConfig, reels, poForReorder, productsForReorder, fgForReorder, jobCards]);
 
   const handleReconcileReservations = async () => {
     try {
@@ -908,13 +977,28 @@ export default function Inventory() {
           🔍 Job Finder
         </button>
         <button
-          onClick={() => setActiveTab('REVERSE_CALC')}
+          onClick={() => handleSelectTab('REVERSE_CALC')}
           className={cn(
             "pb-2 px-1 font-medium text-sm transition-colors border-b-2 flex items-center gap-1",
             activeTab === 'REVERSE_CALC' ? "border-amber-600 text-amber-600" : "border-transparent text-muted-foreground hover:text-foreground"
           )}
         >
           🧮 Reverse Calculator
+        </button>
+        <button
+          onClick={() => handleSelectTab('REORDER_WATCH')}
+          className={cn(
+            "pb-2 px-1 font-medium text-sm transition-colors border-b-2 flex items-center gap-1.5",
+            activeTab === 'REORDER_WATCH' ? "border-red-600 text-red-600 font-bold" : "border-transparent text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <Bell className="w-3.5 h-3.5" />
+          <span>Reorder &amp; High-Runner</span>
+          {reorderAlertCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-red-600 text-white animate-pulse">
+              {reorderAlertCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -927,6 +1011,10 @@ export default function Inventory() {
         ) : activeTab === 'REVERSE_CALC' ? (
           <div className="flex-1 overflow-y-auto bg-amber-50/10">
             <ReverseCalculatorTab />
+          </div>
+        ) : activeTab === 'REORDER_WATCH' ? (
+          <div className="flex-1 overflow-y-auto">
+            <ReorderWatchTab />
           </div>
         ) : (
         <>

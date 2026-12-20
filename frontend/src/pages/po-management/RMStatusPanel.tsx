@@ -2,9 +2,14 @@ import React, { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getProducts } from '../../lib/supabase/productService';
 import { getReels } from '../../lib/supabase/reelService';
+import { getPurchaseOrders } from '../../lib/supabase/purchaseOrderService';
+import { getFinishGoods } from '../../lib/supabase/finishGoodService';
+import { getAllJobCards } from '../../lib/supabase/jobCardService';
+import { getReorderConfig, buildReelSpecKey } from '../../lib/supabase/reorderLevelService';
+import { computeReorderAnalysis } from '../../lib/reorderEngine';
 import { calculateLayerWeight, isHdpeLayer, calculateHdpeConsumption } from '../../lib/corrugationUtils';
 import { getConcurrentPartnerIndices, getLayerStandDescription } from '../../lib/corrugatorPairing';
-import { PackageSearch, CheckCircle2, AlertTriangle, ShoppingCart, Package2 } from 'lucide-react';
+import { PackageSearch, CheckCircle2, AlertTriangle, ShoppingCart, Package2, Bell } from 'lucide-react';
 
 interface Props {
   productId: string;
@@ -67,7 +72,78 @@ export default function RMStatusPanel({ productId, orderQty, hdpeTolerance }: Pr
     staleTime: 30000,
   });
 
+  const { data: reorderConfig } = useQuery({
+    queryKey: ['reelReorderConfig'],
+    queryFn: getReorderConfig,
+    staleTime: 60000,
+  });
+
+  const hasConfiguredRol = Boolean(
+    reorderConfig && Object.keys(reorderConfig.rules || {}).length > 0
+  );
+
+  const { data: purchaseOrders = [] } = useQuery({
+    queryKey: ['purchaseOrders'],
+    queryFn: () => getPurchaseOrders(),
+    enabled: hasConfiguredRol,
+    staleTime: 60000,
+  });
+
+  const { data: finishGoods = [] } = useQuery({
+    queryKey: ['finishGoods'],
+    queryFn: () => getFinishGoods() as Promise<any[]>,
+    enabled: hasConfiguredRol,
+    staleTime: 60000,
+  });
+
+  const { data: jobCards = [] } = useQuery({
+    queryKey: ['jobcards'],
+    queryFn: () => getAllJobCards(),
+    enabled: hasConfiguredRol,
+    staleTime: 60000,
+  });
+
   const product = useMemo(() => products.find((p: any) => p.id === productId), [products, productId]);
+
+  const reorderImpact = useMemo(() => {
+    if (!hasConfiguredRol || !reorderConfig || !product || orderQty <= 0) return null;
+    const draftPo = {
+      id: '__DRAFT_PO__',
+      poNo: 'NEW PO (Draft)',
+      customerId: product.customerId || '',
+      customerName: product.customerName || '',
+      productId: product.id,
+      productName: product.itemName || product.name || '',
+      orderQty,
+      inQty: 0,
+      outQty: 0,
+      status: 'OPEN',
+      isArchived: false,
+    };
+    const res = computeReorderAnalysis({
+      reels,
+      purchaseOrders,
+      products,
+      finishGoods,
+      jobCards,
+      reorderConfig,
+      extraDraftPOs: [draftPo],
+    });
+    const productSpecKeys = new Set<string>();
+    const rSize = Number(product.reelSize) || 0;
+    (product.layers || []).forEach((l: any) => {
+      productSpecKeys.add(buildReelSpecKey(l.paperType, rSize, l.bf, l.gsm));
+    });
+    const triggeredRows = res.rows.filter(
+      (r) =>
+        productSpecKeys.has(r.specKey) &&
+        r.reorderLevel > 0 &&
+        (r.status === 'CRITICAL' || r.status === 'REORDER' || r.status === 'ORDERED')
+    );
+    const matchingFg = finishGoods.find((fg: any) => fg.productId === product.id);
+    const freeFgQty = Math.max(0, Number(matchingFg?.closingBalance) || 0);
+    return { triggeredRows, freeFgQty };
+  }, [hasConfiguredRol, reorderConfig, product, orderQty, reels, purchaseOrders, products, finishGoods, jobCards]);
 
   const layerStatuses: LayerStatus[] = useMemo(() => {
     if (!product || orderQty <= 0 || !product.layers?.length) return [];
@@ -347,6 +423,36 @@ export default function RMStatusPanel({ productId, orderQty, hdpeTolerance }: Pr
         <div className="px-3 py-2 text-muted-foreground flex items-center gap-2">
           <Package2 className="w-3.5 h-3.5" />
           No layers found in Master Data for this product.
+        </div>
+      )}
+
+      {reorderImpact && reorderImpact.triggeredRows.length > 0 && (
+        <div className="px-3 py-2 bg-amber-50 border-t border-amber-300 text-amber-950 space-y-1">
+          <div className="flex items-center justify-between gap-2 font-black text-[11px] text-amber-900">
+            <span className="flex items-center gap-1.5">
+              <Bell className="w-3.5 h-3.5 text-red-600" />
+              Reorder Level Alert (After Regular FG: {reorderImpact.freeFgQty.toLocaleString('en-IN')} boxes &amp; All Open POs)
+            </span>
+          </div>
+          {reorderImpact.triggeredRows.map((row) => (
+            <div key={row.specKey} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+              <span className="font-bold">{row.label}</span>
+              <span>Free: <b>{Math.round(row.freeStock)} {row.unit}</b></span>
+              <span>Net PO Need: <b>{Math.round(row.openPoNetNeed)} {row.unit}</b></span>
+              <span className={row.projectedBalance < 0 ? 'text-red-700 font-black' : 'text-amber-800 font-black'}>
+                Proj Bal: {Math.round(row.projectedBalance)} {row.unit} (ROL: {row.reorderLevel})
+              </span>
+              {row.status === 'ORDERED' ? (
+                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-bold">
+                  🔵 Ordered ({row.orderedInTransitQty} {row.unit})
+                </span>
+              ) : (
+                <span className="px-1.5 py-0.5 rounded bg-red-600 text-white font-black">
+                  Suggested Order: {row.netSuggestedOrderQty} {row.unit}
+                </span>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </div>
