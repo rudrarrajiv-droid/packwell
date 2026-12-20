@@ -317,7 +317,7 @@ export default function ExcelImportModal({ onClose, onSuccess }: { onClose: () =
     setIsReloading(true);
     try {
       const products: any[] = await getProducts();
-      setAllProducts(products);
+      setAllProducts((products || []).filter((p: any) => !p.isLegacy));
     } catch (err) {
       console.error('Failed to reload products', err);
     } finally {
@@ -353,8 +353,8 @@ export default function ExcelImportModal({ onClose, onSuccess }: { onClose: () =
         const bstr = evt.target?.result;
         const wb = XLSX.read(bstr, { type: 'binary', cellDates: false });
 
-        // Fetch products from DB for matching
-        const products: any[] = await getProducts();
+        // Fetch Active Master Data products from DB for matching
+        const products: any[] = ((await getProducts()) || []).filter((p: any) => !p.isLegacy);
         setAllProducts(products);
         setNameMapping({});
         setSkipMapping({});

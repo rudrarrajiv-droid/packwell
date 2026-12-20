@@ -1188,3 +1188,291 @@ export const syncProductRateAcrossSystem = async (
     return { success: false, updatedProducts, updatedFinishGoods };
   }
 };
+
+/**
+ * Merges a legacy / unmatched Finish Good row (and all of its transactions)
+ * into an Active Master Data product (`targetProduct`).
+ * - If the target Active product already has a finish_goods row, balances are combined.
+ * - Otherwise a new finish_goods row keyed by targetProduct.id is created first.
+ * - All finish_good_transactions are re-pointed to the target finish_good_id.
+ * - The old legacy finish_goods row is soft-archived with zeroed balances.
+ */
+export const mergeFinishGoodToActiveProduct = async (
+  legacyFg: FinishGood,
+  targetProduct: {
+    id: string;
+    itemName: string;
+    customerId?: string;
+    customerName?: string;
+    actualCosting?: number;
+    rate?: number;
+  },
+  user: string = 'System'
+): Promise<void> => {
+  const oldId = legacyFg.id;
+  const targetId = targetProduct.id;
+  const now = new Date().toISOString();
+
+  if (!oldId || !targetId) {
+    throw new Error('Both source Finish Good and target Active Product IDs are required.');
+  }
+
+  // Case 1: Same ID — just refresh canonical Active Master Data names
+  if (oldId === targetId) {
+    const { data: existingRow, error: fetchErr } = await supabase
+      .from('finish_goods')
+      .select('*')
+      .eq('firestore_document_id', oldId)
+      .single();
+
+    if (fetchErr) throw fetchErr;
+
+    const { error: updErr } = await supabase
+      .from('finish_goods')
+      .update({
+        product_id: targetId,
+        product_name: targetProduct.itemName,
+        customer_id: targetProduct.customerId || existingRow.customer_id || '',
+        customer_name: targetProduct.customerName || existingRow.customer_name || '',
+        updated_by: user,
+        updated_at: now,
+        raw_data: {
+          ...(existingRow.raw_data || {}),
+          productId: targetId,
+          productName: targetProduct.itemName,
+          customerId: targetProduct.customerId || existingRow.customer_id || '',
+          customerName: targetProduct.customerName || existingRow.customer_name || '',
+          updatedBy: user,
+          updatedAt: now,
+        },
+      })
+      .eq('firestore_document_id', oldId);
+
+    if (updErr) throw updErr;
+    return;
+  }
+
+  // 1. Load exact old row + check if target Active FG row already exists
+  const [{ data: oldRow, error: oldErr }, { data: existingTargetByDoc }, { data: existingTargetByProd }] =
+    await Promise.all([
+      supabase.from('finish_goods').select('*').eq('firestore_document_id', oldId).single(),
+      supabase
+        .from('finish_goods')
+        .select('*')
+        .eq('firestore_document_id', targetId)
+        .eq('is_archived', false)
+        .maybeSingle(),
+      supabase
+        .from('finish_goods')
+        .select('*')
+        .eq('product_id', targetId)
+        .eq('is_archived', false)
+        .maybeSingle(),
+    ]);
+
+  if (oldErr || !oldRow) {
+    throw oldErr || new Error('Source Finish Good row not found.');
+  }
+
+  const existingTarget = existingTargetByDoc || existingTargetByProd;
+  const targetFgDocId = existingTarget ? existingTarget.firestore_document_id : targetId;
+
+  const oldOpening = toNumber(oldRow.opening_qty);
+  const oldIn = toNumber(oldRow.in_qty);
+  const oldOut = toNumber(oldRow.out_qty);
+  const oldClosing = toNumber(oldRow.closing_balance);
+  const oldNonMoving = toNumber(oldRow.non_moving_balance);
+  const oldRate = toNumber(oldRow.rate);
+
+  if (existingTarget) {
+    const newOpening = toNumber(existingTarget.opening_qty) + oldOpening;
+    const newIn = toNumber(existingTarget.in_qty) + oldIn;
+    const newOut = toNumber(existingTarget.out_qty) + oldOut;
+    const newClosing = toNumber(existingTarget.closing_balance) + oldClosing;
+    const newNonMoving = toNumber(existingTarget.non_moving_balance) + oldNonMoving;
+    const existingRate = toNumber(existingTarget.rate);
+    const resolvedRate = existingRate > 0 ? existingRate : oldRate;
+
+    const { error: updTargetErr } = await supabase
+      .from('finish_goods')
+      .update({
+        product_id: targetId,
+        product_name: targetProduct.itemName,
+        customer_id: targetProduct.customerId || existingTarget.customer_id || oldRow.customer_id || '',
+        customer_name: targetProduct.customerName || existingTarget.customer_name || oldRow.customer_name || '',
+        opening_qty: newOpening,
+        in_qty: newIn,
+        out_qty: newOut,
+        closing_balance: newClosing,
+        non_moving_balance: newNonMoving,
+        rate: resolvedRate,
+        updated_by: user,
+        updated_at: now,
+        raw_data: {
+          ...(existingTarget.raw_data || {}),
+          productId: targetId,
+          productName: targetProduct.itemName,
+          customerId: targetProduct.customerId || existingTarget.customer_id || '',
+          customerName: targetProduct.customerName || existingTarget.customer_name || '',
+          openingQty: newOpening,
+          inQty: newIn,
+          outQty: newOut,
+          closingBalance: newClosing,
+          nonMovingBalance: newNonMoving,
+          rate: resolvedRate,
+          updatedBy: user,
+          updatedAt: now,
+        },
+      })
+      .eq('firestore_document_id', targetFgDocId);
+
+    if (updTargetErr) throw updTargetErr;
+  } else {
+    // Check if an archived row exists with targetId so we unarchive/overwrite vs insert cleanly
+    const { data: archivedTarget } = await supabase
+      .from('finish_goods')
+      .select('firestore_document_id')
+      .eq('firestore_document_id', targetId)
+      .maybeSingle();
+
+    const resolvedRate =
+      oldRate > 0 ? oldRate : Number(targetProduct.actualCosting || targetProduct.rate || 0);
+
+    const newRowPayload = {
+      product_id: targetId,
+      product_name: targetProduct.itemName,
+      customer_id: targetProduct.customerId || oldRow.customer_id || '',
+      customer_name: targetProduct.customerName || oldRow.customer_name || '',
+      opening_qty: oldOpening,
+      in_qty: oldIn,
+      out_qty: oldOut,
+      closing_balance: oldClosing,
+      non_moving_balance: oldNonMoving,
+      rate: resolvedRate,
+      is_archived: false,
+      updated_by: user,
+      updated_at: now,
+      raw_data: {
+        ...(oldRow.raw_data || {}),
+        productId: targetId,
+        productName: targetProduct.itemName,
+        customerId: targetProduct.customerId || oldRow.customer_id || '',
+        customerName: targetProduct.customerName || oldRow.customer_name || '',
+        openingQty: oldOpening,
+        inQty: oldIn,
+        outQty: oldOut,
+        closingBalance: oldClosing,
+        nonMovingBalance: oldNonMoving,
+        rate: resolvedRate,
+        isArchived: false,
+        updatedBy: user,
+        updatedAt: now,
+      },
+    };
+
+    if (archivedTarget) {
+      const { error: unarchiveErr } = await supabase
+        .from('finish_goods')
+        .update(newRowPayload)
+        .eq('firestore_document_id', targetId);
+      if (unarchiveErr) throw unarchiveErr;
+    } else {
+      const { error: insErr } = await supabase.from('finish_goods').insert({
+        firestore_document_id: targetId,
+        ...newRowPayload,
+        created_by: oldRow.created_by || user,
+        created_at: oldRow.created_at || now,
+      });
+      if (insErr) throw insErr;
+    }
+  }
+
+  // 2. Re-point all finish_good_transactions from oldId -> targetFgDocId
+  const { data: txRows } = await supabase
+    .from('finish_good_transactions')
+    .select('*')
+    .eq('finish_good_id', oldId);
+
+  for (const txRow of txRows || []) {
+    const nextRaw = {
+      ...(txRow.raw_data || {}),
+      finishGoodId: targetFgDocId,
+      productId: targetId,
+      productName: targetProduct.itemName,
+      customerName: targetProduct.customerName || '',
+      updatedAt: now,
+      updatedBy: user,
+    };
+
+    const { data: updatedTx, error: updTxErr } = await supabase
+      .from('finish_good_transactions')
+      .update({
+        finish_good_id: targetFgDocId,
+        updated_at: now,
+        updated_by: user,
+        raw_data: nextRaw,
+      })
+      .eq('firestore_document_id', txRow.firestore_document_id)
+      .select('firestore_document_id');
+
+    if (updTxErr || !updatedTx || updatedTx.length === 0) {
+      const cleanOrig = Object.fromEntries(
+        Object.entries(txRow).filter(([k]) => !k.startsWith('_'))
+      );
+      const replacement = {
+        ...cleanOrig,
+        finish_good_id: targetFgDocId,
+        updated_at: now,
+        updated_by: user,
+        raw_data: nextRaw,
+      };
+      const { error: delErr } = await supabase
+        .from('finish_good_transactions')
+        .delete()
+        .eq('firestore_document_id', txRow.firestore_document_id);
+      if (!delErr) {
+        const { error: reInsErr } = await supabase
+          .from('finish_good_transactions')
+          .insert(replacement);
+        if (reInsErr) {
+          await supabase.from('finish_good_transactions').insert(cleanOrig);
+          throw reInsErr;
+        }
+      } else {
+        throw updTxErr || delErr;
+      }
+    }
+  }
+
+  // 3. Soft-archive old legacy finish_goods row with zeroed balances so it never shows or double-counts
+  const { error: archErr } = await supabase
+    .from('finish_goods')
+    .update({
+      opening_qty: 0,
+      in_qty: 0,
+      out_qty: 0,
+      closing_balance: 0,
+      non_moving_balance: 0,
+      is_archived: true,
+      updated_by: user,
+      updated_at: now,
+      raw_data: {
+        ...(oldRow.raw_data || {}),
+        mergedIntoProductId: targetId,
+        mergedIntoFinishGoodId: targetFgDocId,
+        mergedAt: now,
+        mergedBy: user,
+        isArchived: true,
+      },
+    })
+    .eq('firestore_document_id', oldId);
+
+  if (archErr) throw archErr;
+
+  await logActivity({
+    user,
+    action: `Merged FG "${legacyFg.productName}" (${legacyFg.customerName || '-'}) → "${targetProduct.itemName}" (${targetProduct.customerName || '-'})`,
+    entity: 'finishGoods',
+    referenceId: targetFgDocId,
+  });
+};

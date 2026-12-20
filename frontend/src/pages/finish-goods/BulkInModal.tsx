@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useForm, useFieldArray } from 'react-hook-form';
-import { ArrowDownToLine, X, CircleDashed, Plus, Trash2, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { ArrowDownToLine, X, CircleDashed, Plus, Trash2, AlertCircle, CheckCircle2, ShoppingBag } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { getJobCards } from '../../lib/supabase/jobCardService';
 import { getProducts } from '../../lib/supabase/productService';
 import { executeFinishGoodInwardTransaction, getFinishGoods, type FinishGoodInwardPayload } from '../../lib/supabase/finishGoodService';
+import { AddTradingItemModal } from './AddTradingItemModal';
 
 interface FGRow {
   productId: string; // Will store the selected product's ID
@@ -118,15 +119,20 @@ export default function BulkInModal({ onClose, onSuccess, initialItem, initialIt
   // Fetch Products for dropdowns
   const [products, setProducts] = useState<any[]>([]);
   const [finishGoods, setFinishGoods] = useState<any[]>([]);
-  
-  useEffect(() => {
+  const [showTradingModal, setShowTradingModal] = useState(false);
+
+  const loadMasterData = () => {
     getProducts().then(data => {
-      const active = (data || []).filter((p: any) => p.catalogVersion === '2026_NEW' || (!p.isLegacy && p.createdAt && new Date(p.createdAt).getTime() >= new Date('2026-11-26T00:00:00').getTime()));
+      const active = (data || []).filter((p: any) => !p.isLegacy);
       setProducts(active);
     });
     getFinishGoods().then(data => {
       setFinishGoods(data);
     });
+  };
+  
+  useEffect(() => {
+    loadMasterData();
   }, []);
 
   const { register, control, handleSubmit, watch, getValues, setValue } = useForm<BulkInwardForm>({
@@ -319,10 +325,18 @@ export default function BulkInModal({ onClose, onSuccess, initialItem, initialIt
               <label className="block text-sm font-semibold mb-1">Inward Date</label>
               <input type="date" required {...register('inwardDate')} className={inputCls} />
             </div>
-            <div className="col-span-2 flex items-end">
+            <div className="col-span-2 flex flex-wrap items-end justify-between gap-2">
                <div className="text-xs text-muted-foreground bg-secondary/50 p-2 rounded border border-border">
-                  <strong>Pro Tip:</strong> Enter quantity and press <strong>Enter</strong> to automatically copy product details to the next row!
+                  <strong>Active Master Data Only:</strong> Enter quantity and press <strong>Enter</strong> to copy details to next row!
                </div>
+               <button
+                 type="button"
+                 onClick={() => setShowTradingModal(true)}
+                 className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs shrink-0"
+               >
+                 <ShoppingBag className="w-3.5 h-3.5" />
+                 + Trading Item (Name Only)
+               </button>
             </div>
           </div>
 
@@ -472,6 +486,16 @@ export default function BulkInModal({ onClose, onSuccess, initialItem, initialIt
           </div>
         </form>
       </div>
+
+      {showTradingModal && (
+        <AddTradingItemModal
+          onClose={() => setShowTradingModal(false)}
+          onSuccess={() => {
+            setShowTradingModal(false);
+            loadMasterData();
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { PackageCheck, Search, ArrowDownToLine, ArrowUpFromLine, FileText, History, Calendar, FileSpreadsheet, Edit, Sliders, AlertTriangle, Printer } from 'lucide-react';
+import { PackageCheck, Search, ArrowDownToLine, ArrowUpFromLine, FileText, History, Calendar, FileSpreadsheet, Edit, Sliders, AlertTriangle, Printer, GitMerge, ShoppingBag } from 'lucide-react';
 import { cn } from '../lib/utils';
 import ExportButtons from '../components/ExportButtons';
 import BulkInModal from './finish-goods/BulkInModal';
@@ -10,15 +10,22 @@ import ExcelImportModal from './finish-goods/ExcelImportModal';
 import ItemLedgerModal from './finish-goods/ItemLedgerModal';
 import CustomerLedgerTab from './finish-goods/CustomerLedgerTab';
 import FinishGoodAdjustmentModal from './finish-goods/FinishGoodAdjustmentModal';
+import MergeFGProductModal from './finish-goods/MergeFGProductModal';
+import { AddTradingItemModal } from './finish-goods/AddTradingItemModal';
 import { getFinishGoods, getFinishGoodTransactions } from '../lib/supabase/finishGoodService';
+import { getProducts } from '../lib/supabase/productService';
+import { getCustomers } from '../lib/supabase/customerService';
 import PrintableFGAudit from './finish-goods/PrintableFGAudit';
 import FgAuditModal from './inventory/FgAuditModal';
 import FgAuditHistoryModal from './inventory/FgAuditHistoryModal';
 
+const FG_ACTIVE_CUTOFF_DATE = '2026-12-01';
+
 export default function FinishGoods() {
-  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'REPORT' | 'CUSTOMER_LEDGER'>('ACTIVE');
+  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'UNMATCHED' | 'REPORT' | 'CUSTOMER_LEDGER'>('ACTIVE');
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'ALL' | 'REGULAR' | 'NON-MOVING'>('ALL');
+  const [includeEmptyUnmatched, setIncludeEmptyUnmatched] = useState(false);
   const [reportDate, setReportDate] = useState<string>(new Date().toISOString().split('T')[0]);
 
   const [isBulkInOpen, setIsBulkInOpen] = useState(false);
@@ -28,6 +35,8 @@ export default function FinishGoods() {
   const [isAdjustmentOpen, setIsAdjustmentOpen] = useState(false);
   const [isAuditOpen, setIsAuditOpen] = useState(false);
   const [isAuditHistoryOpen, setIsAuditHistoryOpen] = useState(false);
+  const [isTradingModalOpen, setIsTradingModalOpen] = useState(false);
+  const [mergingFgItem, setMergingFgItem] = useState<any>(null);
   const [adjustmentItem, setAdjustmentItem] = useState<any>(null);
   const [selectedFinishGood, setSelectedFinishGood] = useState<any>(null);
   const [itemToFix, setItemToFix] = useState<any>(null);
@@ -45,8 +54,89 @@ export default function FinishGoods() {
     enabled: true
   });
 
+  const { data: allProducts = [] } = useQuery({
+    queryKey: ['products'],
+    queryFn: () => getProducts() as Promise<any[]>,
+    staleTime: 60000,
+  });
+
+  const { data: allCustomers = [] } = useQuery({
+    queryKey: ['customers'],
+    queryFn: () => getCustomers() as Promise<any[]>,
+    staleTime: 60000,
+  });
+
+  // Active Master Data catalogs (new active items, excluding legacy)
+  const activeProducts = useMemo(
+    () => (allProducts || []).filter((p: any) => !p.isLegacy),
+    [allProducts]
+  );
+
+  const activeCustomers = useMemo(
+    () => (allCustomers || []).filter((c: any) => !c.isLegacy),
+    [allCustomers]
+  );
+
+  const activeProductById = useMemo(() => {
+    const map = new Map<string, any>();
+    activeProducts.forEach((p: any) => {
+      if (p.id) map.set(p.id, p);
+    });
+    return map;
+  }, [activeProducts]);
+
+  // Set of FG IDs that had any transaction on/after 01/12/2026
+  const decOnwardsFgIds = useMemo(() => {
+    const set = new Set<string>();
+    transactions.forEach((tx: any) => {
+      const d = String(tx.date || tx.createdAt || '').slice(0, 10);
+      if (d >= FG_ACTIVE_CUTOFF_DATE && tx.finishGoodId) {
+        set.add(tx.finishGoodId);
+      }
+    });
+    return set;
+  }, [transactions]);
+
+  // Resolve canonical Active Master Data names onto FG list
+  const resolvedFgList = useMemo(() => {
+    return (fgList || []).map((item: any) => {
+      const activeProd =
+        activeProductById.get(item.productId) ||
+        activeProductById.get(item.id);
+      if (activeProd) {
+        const isTrading = Boolean(
+          activeProd.isTrading ||
+          (!Array.isArray(activeProd.layers) || activeProd.layers.length === 0) && !activeProd.ply
+        );
+        return {
+          ...item,
+          productName: activeProd.itemName || item.productName,
+          customerName: activeProd.customerName || item.customerName,
+          customerId: activeProd.customerId || item.customerId,
+          isMatchedActive: true,
+          isTrading,
+          hasDecActivity: decOnwardsFgIds.has(item.id) || decOnwardsFgIds.has(item.productId),
+        };
+      }
+      return {
+        ...item,
+        isMatchedActive: false,
+        isTrading: false,
+        hasDecActivity: decOnwardsFgIds.has(item.id) || decOnwardsFgIds.has(item.productId),
+      };
+    });
+  }, [fgList, activeProductById, decOnwardsFgIds]);
+
+  const unmatchedNonZeroCount = useMemo(() => {
+    return resolvedFgList.filter((item: any) => {
+      if (item.isMatchedActive) return false;
+      const totalBal = (Number(item.closingBalance) || 0) + (Number(item.nonMovingBalance) || 0);
+      return totalBal !== 0 || item.hasDecActivity;
+    }).length;
+  }, [resolvedFgList]);
+
   const filteredFG = useMemo(() => {
-    return fgList.filter((item: any) => {
+    return resolvedFgList.filter((item: any) => {
       const searchString = `${item.productName} ${item.customerName}`.toLowerCase();
       if (!searchString.includes(search.toLowerCase())) return false;
       
@@ -57,6 +147,10 @@ export default function FinishGoods() {
       // Filter by Tab
       if (activeTab === 'ACTIVE' && totalBal <= 0) return false;
       if (activeTab === 'EMPTY' && totalBal > 0) return false;
+      if (activeTab === 'UNMATCHED') {
+        if (item.isMatchedActive) return false;
+        if (!includeEmptyUnmatched && totalBal === 0 && !item.hasDecActivity) return false;
+      }
 
       // Filter by Stock Category
       if (stockFilter === 'REGULAR' && aReg === 0) return false;
@@ -64,6 +158,11 @@ export default function FinishGoods() {
 
       return true;
     }).sort((a: any, b: any) => {
+      if (activeTab === 'UNMATCHED') {
+        const aBal = Math.abs(Number(a.closingBalance) || 0) + Math.abs(Number(a.nonMovingBalance) || 0);
+        const bBal = Math.abs(Number(b.closingBalance) || 0) + Math.abs(Number(b.nonMovingBalance) || 0);
+        if ((aBal > 0) !== (bBal > 0)) return aBal > 0 ? -1 : 1;
+      }
       const aReg = Number(a.closingBalance) || 0;
       const bReg = Number(b.closingBalance) || 0;
       const aNon = Number(a.nonMovingBalance) || 0;
@@ -87,7 +186,7 @@ export default function FinishGoods() {
       if (prodCompare !== 0) return prodCompare;
       return (a.customerName || '').localeCompare(b.customerName || '');
     });
-  }, [fgList, search, stockFilter, activeTab]);
+  }, [resolvedFgList, search, stockFilter, activeTab, includeEmptyUnmatched]);
 
   const { totalRegValue, totalNonValue } = useMemo(() => {
     return filteredFG.reduce((acc: any, curr: any) => {
@@ -132,9 +231,11 @@ export default function FinishGoods() {
       const fgId = tx.finishGoodId;
       if (!fgId) return;
 
-      const fg = fgList.find(f => f.id === fgId || f.productId === fgId);
-      const prodName = fg?.productName || tx.productName || 'Unknown Product';
-      const custName = fg?.customerName || tx.customerName || 'Unknown Customer';
+      const fg = resolvedFgList.find(f => f.id === fgId || f.productId === fgId);
+      const activeProd = activeProductById.get(fgId) || (fg?.productId ? activeProductById.get(fg.productId) : undefined);
+      const useActiveName = reportDate >= FG_ACTIVE_CUTOFF_DATE || Boolean(activeProd);
+      const prodName = (useActiveName && activeProd?.itemName) || fg?.productName || tx.productName || 'Unknown Product';
+      const custName = (useActiveName && activeProd?.customerName) || fg?.customerName || tx.customerName || 'Unknown Customer';
 
       if (!map.has(fgId)) {
         map.set(fgId, { inQty: 0, outQty: 0, productName: prodName, customerName: custName });
@@ -150,7 +251,7 @@ export default function FinishGoods() {
     });
 
     return Array.from(map.values()).sort((a, b) => a.customerName.localeCompare(b.customerName));
-  }, [transactions, reportDate, activeTab, fgList]);
+  }, [transactions, reportDate, activeTab, resolvedFgList, activeProductById]);
 
   return (
     <>
@@ -243,6 +344,15 @@ export default function FinishGoods() {
             </button>
 
             <button 
+              onClick={() => setIsTradingModalOpen(true)}
+              className="bg-indigo-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-indigo-700 transition-colors"
+              title="Create a purchased & directly sold trading item (name only, no box config)"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 mr-1.5" />
+              + Trading Item
+            </button>
+
+            <button 
               onClick={() => setIsBulkOutOpen(true)}
               className="bg-red-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-red-700 transition-colors"
             >
@@ -279,6 +389,21 @@ export default function FinishGoods() {
           )}
         >
           Empty / Nil Stock
+        </button>
+        <button
+          onClick={() => setActiveTab('UNMATCHED')}
+          className={cn(
+            "pb-2 px-1 font-medium text-sm transition-colors border-b-2 flex items-center gap-1.5",
+            activeTab === 'UNMATCHED' ? "border-amber-600 text-amber-700 font-bold" : "border-transparent text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <GitMerge className="w-3.5 h-3.5" />
+          <span>Unmatched / Merge</span>
+          {unmatchedNonZeroCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-amber-500 text-white">
+              {unmatchedNonZeroCount}
+            </span>
+          )}
         </button>
         <button
           onClick={() => setActiveTab('REPORT')}
@@ -324,6 +449,18 @@ export default function FinishGoods() {
               <option value="REGULAR">Regular Stock Only</option>
               <option value="NON-MOVING">Non-Moving Only</option>
             </select>
+
+            {activeTab === 'UNMATCHED' && (
+              <label className="flex items-center gap-2 text-xs font-semibold px-3 py-2 rounded-md border border-border bg-secondary/40 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={includeEmptyUnmatched}
+                  onChange={(e) => setIncludeEmptyUnmatched(e.target.checked)}
+                  className="rounded border-input text-primary h-4 w-4 cursor-pointer"
+                />
+                <span>Include 0-Stock Legacy</span>
+              </label>
+            )}
           </div>
         ) : (
           <div className="flex items-center gap-4 w-full">
@@ -343,7 +480,7 @@ export default function FinishGoods() {
 
       <div className="flex-1 bg-card border border-border shadow-sm rounded-lg overflow-hidden flex flex-col">
         {activeTab === 'CUSTOMER_LEDGER' ? (
-          <CustomerLedgerTab finishGoods={fgList} transactions={transactions} />
+          <CustomerLedgerTab finishGoods={resolvedFgList} transactions={transactions} />
         ) : (
           <div className="flex-1 overflow-auto">
             {isLoading || (activeTab === 'REPORT' && loadingTx) ? (
@@ -407,7 +544,21 @@ export default function FinishGoods() {
                       className={`transition-colors cursor-pointer ${isNegative ? 'bg-red-50 hover:bg-red-100 dark:bg-red-950/20' : 'hover:bg-muted/50'}`}
                       onClick={() => setSelectedFinishGood(item)}
                     >
-                      <td className={`px-6 py-4 font-bold ${isNegative ? 'text-red-700' : 'text-foreground'}`}>{item.customerName}</td>
+                      <td className={`px-6 py-4 font-bold ${isNegative ? 'text-red-700' : 'text-foreground'}`}>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{item.customerName}</span>
+                          {!item.isMatchedActive && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300">
+                              LEGACY
+                            </span>
+                          )}
+                          {item.isTrading && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-indigo-100 text-indigo-800 border border-indigo-300">
+                              TRADING
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className={`px-6 py-4 font-medium ${isNegative ? 'text-red-600' : 'text-muted-foreground'}`}>{item.productName}</td>
                       <td className="px-6 py-4 text-right font-medium">{item.openingQty || 0}</td>
                       <td className="px-6 py-4 text-right font-bold text-green-600">{item.inQty || 0}</td>
@@ -421,6 +572,18 @@ export default function FinishGoods() {
                       <td className={`px-6 py-4 text-right font-bold ${isNegative ? 'text-red-700' : 'text-foreground'}`}>₹{Math.round(totalVal).toLocaleString('en-IN')}</td>
                       <td className="px-6 py-4 text-center" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-center gap-1.5">
+                          {!item.isMatchedActive && (
+                            <button
+                              type="button"
+                              onClick={() => setMergingFgItem(item)}
+                              title="Match / Merge to Active Master Data or Create Trading/Mfg Item"
+                              className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                            >
+                              <GitMerge className="w-3.5 h-3.5" />
+                              <span>Merge</span>
+                            </button>
+                          )}
+
                           {/* Rate & Qty Adjustment Button */}
                           <button
                             onClick={() => {
@@ -537,7 +700,36 @@ export default function FinishGoods() {
       />
       
     </div>
-    <PrintableFGAudit finishGoods={fgList} />
+    <PrintableFGAudit finishGoods={resolvedFgList} />
+
+    {isTradingModalOpen && (
+      <AddTradingItemModal
+        customers={activeCustomers}
+        onClose={() => setIsTradingModalOpen(false)}
+        onSuccess={() => {
+          setIsTradingModalOpen(false);
+          queryClient.invalidateQueries({ queryKey: ['products'] });
+          queryClient.invalidateQueries({ queryKey: ['customers'] });
+        }}
+      />
+    )}
+
+    {mergingFgItem && (
+      <MergeFGProductModal
+        legacyFg={mergingFgItem}
+        activeProducts={activeProducts}
+        activeCustomers={activeCustomers}
+        allFinishGoods={fgList}
+        onClose={() => setMergingFgItem(null)}
+        onSuccess={() => {
+          setMergingFgItem(null);
+          refetch();
+          queryClient.invalidateQueries({ queryKey: ['finishGoods'] });
+          queryClient.invalidateQueries({ queryKey: ['finishGoodTransactions'] });
+          queryClient.invalidateQueries({ queryKey: ['products'] });
+        }}
+      />
+    )}
 
     <FgAuditModal 
       isOpen={isAuditOpen} 

@@ -92,6 +92,7 @@ export interface SupabaseProduct {
   updatedAt: string | null;
   isLegacy?: boolean;
   catalogVersion?: string;
+  isTrading?: boolean;
 }
 
 const SELECT_COLUMNS = [
@@ -166,6 +167,7 @@ const mapRow = (row: any): SupabaseProduct => {
     updatedAt: row.updated_at,
     isLegacy,
     catalogVersion: row.raw_data?.catalogVersion ?? (isLegacy ? 'LEGACY' : '2026_NEW'),
+    isTrading: Boolean(row.raw_data?.isTrading),
   };
 };
 
@@ -519,13 +521,14 @@ export const migrateProduct = async (oldProductId: string, newProduct: SupabaseP
     }
   }
 
-  const { data: fgts } = await supabase.from('finish_good_transactions').select('*').eq('product_id', oldProductId);
+  const { data: fgts } = await supabase.from('finish_good_transactions').select('*').eq('finish_good_id', oldProductId);
   if (fgts) {
     for (const fgt of fgts) {
       const raw = fgt.raw_data || {};
+      raw.finishGoodId = newId;
       raw.productId = newId;
       raw.productName = newName;
-      await supabase.from('finish_good_transactions').update({ product_id: newId, raw_data: raw }).eq('firestore_document_id', fgt.firestore_document_id);
+      await supabase.from('finish_good_transactions').update({ finish_good_id: newId, raw_data: raw }).eq('firestore_document_id', fgt.firestore_document_id);
     }
   }
 

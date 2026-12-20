@@ -57,7 +57,7 @@ export default function BulkOutModal({ onClose, onSuccess }: { onClose: () => vo
   
   const loadData = () => {
     void Promise.all([getProducts(), getFinishGoods(), getFinishGoodTransactions(), getPurchaseOrders()]).then(([prodData, fgData, txData, poData]) => {
-      const activeProds = (prodData || []).filter((p: any) => p.catalogVersion === '2026_NEW' || (!p.isLegacy && p.createdAt && new Date(p.createdAt).getTime() >= new Date('2026-11-26T00:00:00').getTime()));
+      const activeProds = (prodData || []).filter((p: any) => !p.isLegacy);
       setProducts(activeProds);
       setFinishGoods(fgData || []);
       setHistoryDocs(txData || []);
@@ -85,7 +85,8 @@ export default function BulkOutModal({ onClose, onSuccess }: { onClose: () => vo
         artworkNo: p.artworkNo || '',
         closingBalance: 0,
         nonMovingBalance: 0,
-        rate: p.actualCosting || 0
+        rate: p.actualCosting || 0,
+        isLegacy: false,
       });
     });
 
@@ -96,22 +97,28 @@ export default function BulkOutModal({ onClose, onSuccess }: { onClose: () => vo
         existing.closingBalance = fg.closingBalance || 0;
         existing.nonMovingBalance = fg.nonMovingBalance || 0;
         existing.rate = fg.rate || existing.rate || 0;
-        if (!existing.productName && fg.productName) existing.productName = fg.productName;
-        if (!existing.customerName && fg.customerName) existing.customerName = fg.customerName;
       } else {
-        map.set(pid, {
-          productId: pid,
-          productName: fg.productName,
-          customerName: fg.customerName || '',
-          artworkNo: '',
-          closingBalance: fg.closingBalance || 0,
-          nonMovingBalance: fg.nonMovingBalance || 0,
-          rate: fg.rate || 0
-        });
+        // Keep legacy FG row selectable ONLY if it still holds stock (so it can be dispatched or merged)
+        const hasStock = (Number(fg.closingBalance) || 0) > 0 || (Number(fg.nonMovingBalance) || 0) > 0;
+        if (hasStock) {
+          map.set(pid, {
+            productId: pid,
+            productName: fg.productName,
+            customerName: fg.customerName || '',
+            artworkNo: '',
+            closingBalance: fg.closingBalance || 0,
+            nonMovingBalance: fg.nonMovingBalance || 0,
+            rate: fg.rate || 0,
+            isLegacy: true,
+          });
+        }
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => (a.productName || '').localeCompare(b.productName || ''));
+    return Array.from(map.values()).sort((a, b) => {
+      if (Boolean(a.isLegacy) !== Boolean(b.isLegacy)) return a.isLegacy ? 1 : -1;
+      return (a.productName || '').localeCompare(b.productName || '');
+    });
   }, [products, finishGoods]);
 
   const uniquePlaces = useMemo(() => Array.from(new Set(historyDocs.map(d => d.place).filter(Boolean))), [historyDocs]);
@@ -808,7 +815,14 @@ function ProductSearchSelect({ index, items, register, setValue, handleProductCh
                 setIsOpen(false);
               }}
             >
-              <div className="font-bold">{p.productName}</div>
+              <div className="font-bold flex items-center gap-1.5">
+                <span>{p.productName}</span>
+                {p.isLegacy && (
+                  <span className="px-1 py-0.2 rounded text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300">
+                    LEGACY
+                  </span>
+                )}
+              </div>
               <div className="text-xs text-muted-foreground">
                 {p.customerName} {p.artworkNo ? `• Artwork: ${p.artworkNo}` : ''}
               </div>

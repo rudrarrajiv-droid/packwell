@@ -910,17 +910,24 @@ function ProductsTable({
               )}
               <td className="px-6 py-4 font-bold text-primary">{p.artworkNo || '-'}</td>
               <td className="px-6 py-4">
-                {onEdit ? (
-                  <button onClick={() => onEdit(p)} className='font-semibold text-primary hover:underline text-left'>
-                    {p.itemName || '-'}
-                  </button>
-                ) : onViewFullConfig ? (
-                  <button onClick={() => onViewFullConfig(p)} className='font-semibold text-primary hover:underline text-left' title='View Full Configuration'>
-                    {p.itemName || '-'}
-                  </button>
-                ) : (
-                  <span className='font-semibold text-foreground'>{p.itemName || '-'}</span>
-                )}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {onEdit ? (
+                    <button onClick={() => onEdit(p)} className='font-semibold text-primary hover:underline text-left'>
+                      {p.itemName || '-'}
+                    </button>
+                  ) : onViewFullConfig ? (
+                    <button onClick={() => onViewFullConfig(p)} className='font-semibold text-primary hover:underline text-left' title='View Full Configuration'>
+                      {p.itemName || '-'}
+                    </button>
+                  ) : (
+                    <span className='font-semibold text-foreground'>{p.itemName || '-'}</span>
+                  )}
+                  {(p.isTrading || (!p.layers?.length && !p.ply)) && (
+                    <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-indigo-100 text-indigo-800 border border-indigo-300">
+                      TRADING
+                    </span>
+                  )}
+                </div>
               </td>
               <td className="px-6 py-4 text-muted-foreground">{p.customerName || '-'}</td>
               <td className="px-6 py-4">{p.length && p.width && p.height ? `${p.length}×${p.width}×${p.height}` : '-'}</td>
