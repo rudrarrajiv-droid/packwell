@@ -27,6 +27,15 @@ export interface SpecItemUsage {
   poNumbers: string[];
 }
 
+export interface SpecReservedJobDetail {
+  jobCardId: string;
+  jobCardNo: string;
+  productName: string;
+  customerName: string;
+  status: string;
+  reservedQty: number;
+}
+
 export interface SpecAnalysisRow {
   specKey: string;
   label: string;
@@ -42,6 +51,7 @@ export interface SpecAnalysisRow {
   freeStock: number;
   reelCount: number;
   alternatePlusOneStock: number;
+  reservedByJobs: SpecReservedJobDetail[];
 
   // Open PO & FG Netting
   openPoNetNeed: number;
@@ -489,6 +499,72 @@ export function computeReorderAnalysis({
     activeOrdersBySpec[sKey].push(ord);
   }
 
+  // 7b. Active Job Card Reserved Reel Breakdown grouped by specKey + jobCardId
+  const reservedJobsBySpec: Record<string, Record<string, SpecReservedJobDetail>> = {};
+  for (const jc of jobCards) {
+    if (jc.isArchived || jc.deletedAt) continue;
+    const st = String(jc.status || '').toUpperCase();
+    if (st !== 'PENDING' && st !== 'PENDING APPROVAL' && st !== 'IN_PROCESS') continue;
+
+    const layers = jc.productSnapshot?.layers;
+    if (!Array.isArray(layers)) continue;
+
+    const seenAllocKeys = new Set<string>();
+    layers.forEach((layer: any, lIdx: number) => {
+      const allocList: Array<{ reelId?: string; reelNumber?: string; weight: number }> = [];
+      if (Array.isArray(layer?.allocatedReels)) {
+        layer.allocatedReels.forEach((a: any) => {
+          const w = Number(a?.allocatedWeight) || 0;
+          if (w > 0) {
+            allocList.push({ reelId: a.reelId, reelNumber: a.reelNumber, weight: w });
+          }
+        });
+      } else {
+        const legW = Number(layer?.allocatedReelWeight) || 0;
+        if (legW > 0) {
+          allocList.push({
+            reelId: layer.allocatedReelId,
+            reelNumber: layer.allocatedReelNumber,
+            weight: legW,
+          });
+        }
+      }
+
+      for (const alloc of allocList) {
+        const reel =
+          (alloc.reelId ? reelsById[alloc.reelId] : undefined) ||
+          (alloc.reelNumber ? reelsByNo[String(alloc.reelNumber).trim().toUpperCase()] : undefined);
+        if (!reel || reel.isArchived || (Number(reel.currentBalance) || 0) <= 0) continue;
+
+        const dedupKey = `${jc.id || jc.jobCardNo}_${lIdx}_${reel.id || reel.reelNumber}`;
+        if (seenAllocKeys.has(dedupKey)) continue;
+        seenAllocKeys.add(dedupKey);
+
+        const pt = normalizeReorderPaperType(reel.paperType);
+        const size = Number(reel.reelSize) || 0;
+        const bf = String(reel.bf || '').trim();
+        const gsm = Number(reel.gsm) || 0;
+        if (!pt || size <= 0) continue;
+
+        const sKey = ensureSpecMeta(pt, size, bf, gsm);
+        if (!reservedJobsBySpec[sKey]) reservedJobsBySpec[sKey] = {};
+        const jcKey = String(jc.id || jc.jobCardNo || 'UNKNOWN');
+
+        if (!reservedJobsBySpec[sKey][jcKey]) {
+          reservedJobsBySpec[sKey][jcKey] = {
+            jobCardId: jc.id || jcKey,
+            jobCardNo: jc.jobCardNo || '-',
+            productName: jc.productName || 'N/A',
+            customerName: jc.customerName || '',
+            status: st,
+            reservedQty: 0,
+          };
+        }
+        reservedJobsBySpec[sKey][jcKey].reservedQty += alloc.weight;
+      }
+    });
+  }
+
   // 8. Build final unified SpecAnalysisRow array
   const rows: SpecAnalysisRow[] = [];
   const alertsBySpecKey: Record<string, SpecAnalysisRow> = {};
@@ -580,6 +656,10 @@ export function computeReorderAnalysis({
 
     const totalItemFreeFgBoxes = itemsList.reduce((sum, it) => sum + (it.freeFgQty || 0), 0);
 
+    const reservedByJobs = Object.values(reservedJobsBySpec[specKey] || {})
+      .map((j) => ({ ...j, reservedQty: Math.round(j.reservedQty * 100) / 100 }))
+      .sort((a, b) => b.reservedQty - a.reservedQty);
+
     const row: SpecAnalysisRow = {
       specKey,
       label: formatReelSpecLabel(meta),
@@ -594,6 +674,7 @@ export function computeReorderAnalysis({
       freeStock,
       reelCount: stock.count,
       alternatePlusOneStock: Math.round(alternatePlusOneStock * 100) / 100,
+      reservedByJobs,
 
       openPoNetNeed,
       openPoCount: poInfo.poSet.size,

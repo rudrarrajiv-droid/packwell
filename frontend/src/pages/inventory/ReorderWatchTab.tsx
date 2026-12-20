@@ -70,6 +70,7 @@ export default function ReorderWatchTab() {
   const [savingSpecKey, setSavingSpecKey] = useState<string | null>(null);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [expandedItemsSpec, setExpandedItemsSpec] = useState<Record<string, boolean>>({});
+  const [expandedReservedSpec, setExpandedReservedSpec] = useState<Record<string, boolean>>({});
 
   // Modal: Add Custom / Any Spec ROL
   const [showCustomRolModal, setShowCustomRolModal] = useState(false);
@@ -425,6 +426,89 @@ export default function ReorderWatchTab() {
     setAnalysisDays(d);
   };
 
+  const renderStockBreakdown = (row: SpecAnalysisRow, showProjected: boolean) => {
+    const isResExpanded = !!expandedReservedSpec[row.specKey];
+    const shownJobs = isResExpanded ? row.reservedByJobs : row.reservedByJobs.slice(0, 2);
+
+    return (
+      <div className="space-y-1 text-right">
+        <div>
+          <span className="font-black text-sm text-emerald-700 dark:text-emerald-400">
+            Free: {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
+          </span>
+        </div>
+        <div className="text-[10px] text-muted-foreground flex items-center justify-end gap-2">
+          <span>
+            Phys: <b className="text-foreground">{Math.round(row.physicalStock).toLocaleString('en-IN')}</b>
+          </span>
+          <span>•</span>
+          <span>
+            Res:{' '}
+            <b className={row.reservedStock > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-foreground'}>
+              {Math.round(row.reservedStock).toLocaleString('en-IN')}
+            </b>
+          </span>
+        </div>
+
+        {(row.reservedByJobs.length > 0 || row.reservedStock > 0) && (
+          <div className="mt-1 p-1.5 rounded-md bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-left space-y-1 max-w-[235px] ml-auto">
+            {row.reservedByJobs.length > 0 ? (
+              <>
+                {shownJobs.map((jc) => (
+                  <div
+                    key={jc.jobCardId}
+                    className="text-[10px] leading-tight flex items-start justify-between gap-1.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
+                        🔒 JC #{jc.jobCardNo}
+                      </span>
+                      <div className="text-[10px] text-muted-foreground truncate max-w-[145px]" title={jc.productName}>
+                        {jc.productName}
+                      </div>
+                    </div>
+                    <span className="font-black text-amber-800 dark:text-amber-300 shrink-0">
+                      {Math.round(jc.reservedQty).toLocaleString('en-IN')} {row.unit}
+                    </span>
+                  </div>
+                ))}
+                {row.reservedByJobs.length > 2 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedReservedSpec((prev) => ({
+                        ...prev,
+                        [row.specKey]: !prev[row.specKey],
+                      }))
+                    }
+                    className="text-[10px] font-bold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                  >
+                    {isResExpanded
+                      ? 'Show less JCs'
+                      : `+${row.reservedByJobs.length - 2} more reserved JCs`}
+                  </button>
+                )}
+              </>
+            ) : (
+              <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                🔒 Reserved: {Math.round(row.reservedStock).toLocaleString('en-IN')} {row.unit} (Unlinked)
+              </div>
+            )}
+          </div>
+        )}
+
+        {showProjected && (
+          <div className="text-[10px] text-muted-foreground pt-0.5">
+            Proj:{' '}
+            <b className={row.projectedBalance < 0 ? 'text-red-600' : 'text-foreground'}>
+              {Math.round(row.projectedBalance).toLocaleString('en-IN')} {row.unit}
+            </b>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const isLoading = loadingReels || loadingPOs || loadingProducts || loadingFG || loadingJCs || loadingConfig;
 
   return (
@@ -751,13 +835,8 @@ export default function ReorderWatchTab() {
                           )}
                         </td>
 
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <span className="font-black text-sm text-emerald-700 dark:text-emerald-400">
-                            {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
-                          </span>
-                          <div className="text-[10px] text-muted-foreground">
-                            Phys: {Math.round(row.physicalStock).toLocaleString('en-IN')}
-                          </div>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          {renderStockBreakdown(row, false)}
                         </td>
 
                         <td className="px-3 py-3 min-w-[230px]">
@@ -1096,13 +1175,8 @@ export default function ReorderWatchTab() {
                         </div>
                       </td>
 
-                      <td className="px-3 py-3 text-right whitespace-nowrap">
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
-                        </span>
-                        <div className="text-[10px] text-muted-foreground">
-                          Proj: {Math.round(row.projectedBalance).toLocaleString('en-IN')} {row.unit}
-                        </div>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        {renderStockBreakdown(row, true)}
                       </td>
 
                       <td className="px-3 py-3 text-right whitespace-nowrap">
