@@ -1,8 +1,10 @@
 import React, { useState, useMemo } from 'react';
-import { ArrowUpFromLine, X, CircleDashed, Search, FilterX } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowUpFromLine, X, CircleDashed, Search, FilterX, Sparkles } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { executeOutwardTransaction } from '../../lib/supabase/reelService';
 import type { OutwardPayload } from '../../lib/supabase/reelService';
+import { getAllJobCards, parseJobCardSerial } from '../../lib/supabase/jobCardService';
 import {
   HDPE_ROLL_LENGTH_MTR,
   hdpeKgToMtr,
@@ -19,6 +21,8 @@ interface SelectedReelEntry {
   fullRollsConsumed: number | '';
   openRollFinished: boolean;
   partLeftoverKg: number | '';
+  jobCardId?: string;
+  autoMatchedJobCardId?: string;
   selectedAt: number;
 }
 
@@ -93,13 +97,55 @@ function computeHdpeOutward(reel: any, entry: SelectedReelEntry) {
 
 interface OutwardModalProps {
   reels: any[];
+  jobCards?: any[];
   onClose: () => void;
   onSuccess: () => void;
 }
 
-export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModalProps) {
+function findMatchingActiveJCsForReel(reel: any, jobCards: any[]): any[] {
+  if (!reel || !Array.isArray(jobCards)) return [];
+  const rId = reel.id || reel.firestore_document_id;
+  const rNo = String(reel.reelNumber || '').trim().toUpperCase();
+
+  return jobCards.filter((jc: any) => {
+    if (jc.isArchived || jc.deletedAt) return false;
+    const st = String(jc.status || '').toUpperCase();
+    if (st !== 'PENDING' && st !== 'PENDING APPROVAL' && st !== 'IN_PROCESS') return false;
+
+    const layers = jc.productSnapshot?.layers;
+    if (!Array.isArray(layers)) return false;
+
+    return layers.some((layer: any) => {
+      if (Array.isArray(layer?.allocatedReels)) {
+        return layer.allocatedReels.some((a: any) => {
+          const matchId = rId && a?.reelId === rId;
+          const matchNo = rNo && String(a?.reelNumber || '').trim().toUpperCase() === rNo;
+          return (matchId || matchNo) && (Number(a?.allocatedWeight) || 0) > 0;
+        });
+      }
+      const legW = Number(layer?.allocatedReelWeight) || 0;
+      if (legW <= 0) return false;
+      return (
+        (rId && layer?.allocatedReelId === rId) ||
+        (rNo && String(layer?.allocatedReelNumber || '').trim().toUpperCase() === rNo)
+      );
+    });
+  });
+}
+
+export default function OutwardModal({ reels, jobCards: propJobCards, onClose, onSuccess }: OutwardModalProps) {
   const { user } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { data: fetchedJobCards = [] } = useQuery({
+    queryKey: ['jobcards'],
+    queryFn: () => getAllJobCards(),
+    enabled: !propJobCards,
+    staleTime: 60000,
+  });
+
+  const allJobCards = propJobCards ?? fetchedJobCards;
+  const [bulkJobCardId, setBulkJobCardId] = useState<string>('');
   
   // Filtering States
   const [search, setSearch] = useState('');
@@ -139,19 +185,68 @@ export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModal
   const uniqueBFs = Array.from(new Set(availableReels.map(p => p.bf))).filter(Boolean);
   const uniqueGSMs = Array.from(new Set(availableReels.map(p => p.gsm))).filter(Boolean).sort((a,b)=>Number(a)-Number(b));
 
+  // Optional selectable Job Cards (active first, then recent completed within 30 days)
+  const selectableJobCards = useMemo(() => {
+    const cutoffMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    return (allJobCards || [])
+      .filter((jc: any) => {
+        if (jc.isArchived || jc.deletedAt) return false;
+        const st = String(jc.status || '').toUpperCase();
+        if (st === 'CANCELLED' || st === 'DELETED') return false;
+        if (st === 'COMPLETED') {
+          const ts = new Date(jc.completedAt || jc.updatedAt || jc.createdAt || 0).getTime();
+          return !Number.isNaN(ts) && ts >= cutoffMs;
+        }
+        return true;
+      })
+      .sort((a: any, b: any) => {
+        const aActive = String(a.status || '').toUpperCase() === 'COMPLETED' ? 1 : 0;
+        const bActive = String(b.status || '').toUpperCase() === 'COMPLETED' ? 1 : 0;
+        if (aActive !== bActive) return aActive - bActive;
+        return parseJobCardSerial(b.jobCardNo) - parseJobCardSerial(a.jobCardNo);
+      });
+  }, [allJobCards]);
+
   const handleToggleSelect = (reelId: string) => {
+    const reelObj = availableReels.find(r => r.id === reelId);
     setSelected(prev => {
       const next = { ...prev };
       if (next[reelId]) {
         delete next[reelId]; // deselect
       } else {
+        let initialJcId = bulkJobCardId || '';
+        let autoMatchedId: string | undefined = undefined;
+        if (!initialJcId && reelObj) {
+          const matchedJcs = findMatchingActiveJCsForReel(reelObj, selectableJobCards);
+          if (matchedJcs.length === 1 && matchedJcs[0].id) {
+            initialJcId = matchedJcs[0].id;
+            autoMatchedId = matchedJcs[0].id;
+          }
+        }
         next[reelId] = {
           remainingWeight: '',
           hdpeMode: 'KG_ROLLS',
           fullRollsConsumed: '',
           openRollFinished: false,
           partLeftoverKg: '',
+          jobCardId: initialJcId,
+          autoMatchedJobCardId: autoMatchedId,
           selectedAt: Date.now(),
+        };
+      }
+      return next;
+    });
+  };
+
+  const handleApplyBulkJobCard = (jcId: string) => {
+    setBulkJobCardId(jcId);
+    setSelected(prev => {
+      const next: Record<string, SelectedReelEntry> = {};
+      for (const [rId, entry] of Object.entries(prev)) {
+        next[rId] = {
+          ...entry,
+          jobCardId: jcId,
+          autoMatchedJobCardId: jcId ? undefined : entry.autoMatchedJobCardId,
         };
       }
       return next;
@@ -215,6 +310,7 @@ export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModal
           reelId: reel.id,
           reelNumber: reel.reelNumber,
           consumedWeight: calc.consumedMtr,
+          jobCardId: entry.jobCardId || undefined,
           outwardDate,
         });
         continue;
@@ -240,6 +336,7 @@ export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModal
         reelId: reel.id,
         reelNumber: reel.reelNumber,
         consumedWeight: consumed,
+        jobCardId: entry.jobCardId || undefined,
         outwardDate
       });
     }
@@ -375,8 +472,37 @@ export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModal
 
           {/* Right Column: Selected & Consumption */}
           <div className="w-2/5 flex flex-col bg-card relative">
-            <div className="p-4 border-b border-border bg-secondary/30 shrink-0">
-              <h3 className="font-semibold text-foreground">Selected for Issue ({selectedReelsList.length})</h3>
+            <div className="p-4 border-b border-border bg-secondary/30 shrink-0 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-semibold text-foreground">Selected for Issue ({selectedReelsList.length})</h3>
+                <span className="text-[10px] text-muted-foreground font-medium">
+                  Job Card tag optional (skip allowed)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={bulkJobCardId}
+                  onChange={(e) => handleApplyBulkJobCard(e.target.value)}
+                  className="w-full text-xs rounded-md border border-input px-2.5 py-1.5 bg-background font-medium focus:outline-none focus:ring-1 focus:ring-ring"
+                  title="Optional: apply one Job Card to all selected reels (or skip)"
+                >
+                  <option value="">— Skip / Optional: Tag Job Card for All —</option>
+                  {selectableJobCards.map((jc: any) => (
+                    <option key={jc.id} value={jc.id}>
+                      JC #{jc.jobCardNo} • {jc.productName} ({jc.customerName}) [{jc.status}]
+                    </option>
+                  ))}
+                </select>
+                {bulkJobCardId && (
+                  <button
+                    type="button"
+                    onClick={() => handleApplyBulkJobCard('')}
+                    className="px-2 py-1.5 text-[11px] font-bold rounded border border-border hover:bg-muted shrink-0"
+                  >
+                    Skip
+                  </button>
+                )}
+              </div>
             </div>
             
             <div className="flex-1 overflow-auto p-4 space-y-4">
@@ -594,6 +720,31 @@ export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModal
                         <div className="text-[10px] text-muted-foreground text-right">
                           Original Balance: {bal} Mtr
                         </div>
+
+                        <div className="pt-1.5 border-t border-border/50 flex items-center gap-2">
+                          <select
+                            value={entry.jobCardId || ''}
+                            onChange={(e) =>
+                              updateSelectedEntry(r.id, {
+                                jobCardId: e.target.value,
+                                autoMatchedJobCardId: undefined,
+                              })
+                            }
+                            className="flex-1 text-[11px] rounded border border-input px-2 py-1 bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                          >
+                            <option value="">— Skip / No Job Card (Optional) —</option>
+                            {selectableJobCards.map((jc: any) => (
+                              <option key={jc.id} value={jc.id}>
+                                JC #{jc.jobCardNo} • {jc.productName} ({jc.customerName})
+                              </option>
+                            ))}
+                          </select>
+                          {entry.autoMatchedJobCardId && entry.jobCardId === entry.autoMatchedJobCardId && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold shrink-0">
+                              <Sparkles className="w-2.5 h-2.5" /> Auto
+                            </span>
+                          )}
+                        </div>
                       </div>
                     );
                   }
@@ -645,6 +796,31 @@ export default function OutwardModal({ reels, onClose, onSuccess }: OutwardModal
                       </div>
                       <div className="text-[10px] text-muted-foreground mt-2 text-right">
                         Original Balance: {Math.round(Number(r.currentBalance) * 10) / 10} Kg
+                      </div>
+
+                      <div className="mt-2 pt-2 border-t border-border/50 flex items-center gap-2">
+                        <select
+                          value={entry.jobCardId || ''}
+                          onChange={(e) =>
+                            updateSelectedEntry(r.id, {
+                              jobCardId: e.target.value,
+                              autoMatchedJobCardId: undefined,
+                            })
+                          }
+                          className="flex-1 text-[11px] rounded border border-input px-2 py-1 bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+                        >
+                          <option value="">— Skip / No Job Card (Optional) —</option>
+                          {selectableJobCards.map((jc: any) => (
+                            <option key={jc.id} value={jc.id}>
+                              JC #{jc.jobCardNo} • {jc.productName} ({jc.customerName})
+                            </option>
+                          ))}
+                        </select>
+                        {entry.autoMatchedJobCardId && entry.jobCardId === entry.autoMatchedJobCardId && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold shrink-0">
+                            <Sparkles className="w-2.5 h-2.5" /> Auto
+                          </span>
+                        )}
                       </div>
                     </div>
                   );

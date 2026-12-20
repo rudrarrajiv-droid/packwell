@@ -1879,10 +1879,13 @@ export default function Inventory() {
       {isOutwardOpen && (
         <OutwardModal
           reels={reels}
+          jobCards={jobCards}
           onClose={() => setIsOutwardOpen(false)}
           onSuccess={() => {
             setIsOutwardOpen(false);
             refetch();
+            queryClient.invalidateQueries({ queryKey: ['reelTransactions'] });
+            queryClient.invalidateQueries({ queryKey: ['reelOutwardWindow'] });
           }}
         />
       )}
