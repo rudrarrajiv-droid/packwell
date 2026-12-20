@@ -140,9 +140,9 @@ export default function MergeFGProductModal({
       setErrorMsg('');
       await mergeFinishGoodToActiveProduct(legacyFg, selectedProduct, user?.name || 'System');
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['finishGoods'] }),
-        queryClient.invalidateQueries({ queryKey: ['finishGoodTransactions'] }),
-        queryClient.invalidateQueries({ queryKey: ['products'] }),
+        queryClient.refetchQueries({ queryKey: ['finishGoods'] }),
+        queryClient.refetchQueries({ queryKey: ['finishGoodTransactions'] }),
+        queryClient.refetchQueries({ queryKey: ['products'] }),
       ]);
       onSuccess();
     } catch (err: any) {
@@ -447,10 +447,10 @@ export default function MergeFGProductModal({
                 user?.name || 'System'
               );
               await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ['finishGoods'] }),
-                queryClient.invalidateQueries({ queryKey: ['finishGoodTransactions'] }),
-                queryClient.invalidateQueries({ queryKey: ['products'] }),
-                queryClient.invalidateQueries({ queryKey: ['customers'] }),
+                queryClient.refetchQueries({ queryKey: ['finishGoods'] }),
+                queryClient.refetchQueries({ queryKey: ['finishGoodTransactions'] }),
+                queryClient.refetchQueries({ queryKey: ['products'] }),
+                queryClient.refetchQueries({ queryKey: ['customers'] }),
               ]);
               onSuccess();
             } catch (err: any) {
@@ -491,10 +491,10 @@ export default function MergeFGProductModal({
                 await mergeFinishGoodToActiveProduct(legacyFg, created, user?.name || 'System');
               }
               await Promise.all([
-                queryClient.invalidateQueries({ queryKey: ['finishGoods'] }),
-                queryClient.invalidateQueries({ queryKey: ['finishGoodTransactions'] }),
-                queryClient.invalidateQueries({ queryKey: ['products'] }),
-                queryClient.invalidateQueries({ queryKey: ['customers'] }),
+                queryClient.refetchQueries({ queryKey: ['finishGoods'] }),
+                queryClient.refetchQueries({ queryKey: ['finishGoodTransactions'] }),
+                queryClient.refetchQueries({ queryKey: ['products'] }),
+                queryClient.refetchQueries({ queryKey: ['customers'] }),
               ]);
               onSuccess();
             } catch (err: any) {
