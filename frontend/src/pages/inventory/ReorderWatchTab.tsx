@@ -71,6 +71,8 @@ export default function ReorderWatchTab() {
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [expandedItemsSpec, setExpandedItemsSpec] = useState<Record<string, boolean>>({});
   const [expandedReservedSpec, setExpandedReservedSpec] = useState<Record<string, boolean>>({});
+  const [expandedRelatedSpec, setExpandedRelatedSpec] = useState<Record<string, boolean>>({});
+  const [showStockOnlySpecs, setShowStockOnlySpecs] = useState(false);
 
   // Modal: Add Custom / Any Spec ROL
   const [showCustomRolModal, setShowCustomRolModal] = useState(false);
@@ -216,8 +218,15 @@ export default function ReorderWatchTab() {
   // Filtered High-Runner Analyzer rows (sorted by highest consumption in last N days)
   const analyzerRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const includeZeroConsStock = showStockOnlySpecs || q.length > 0;
     return analysis.rows
-      .filter((row) => row.consumedLastNDays > 0 || row.openPoNetNeed > 0 || row.reorderLevel > 0)
+      .filter(
+        (row) =>
+          row.consumedLastNDays > 0 ||
+          row.openPoNetNeed > 0 ||
+          row.reorderLevel > 0 ||
+          (includeZeroConsStock && (row.physicalStock > 0 || row.reservedStock > 0))
+      )
       .filter((row) => {
         if (paperTypeFilter !== 'ALL' && row.paperType !== paperTypeFilter) return false;
         if (q) {
@@ -227,7 +236,12 @@ export default function ReorderWatchTab() {
               it.productName.toLowerCase().includes(q) ||
               it.customerName.toLowerCase().includes(q)
           );
-          if (!matchSpec && !matchItem) return false;
+          const matchJob = row.reservedByJobs.some(
+            (j) =>
+              j.jobCardNo.toLowerCase().includes(q) ||
+              j.productName.toLowerCase().includes(q)
+          );
+          if (!matchSpec && !matchItem && !matchJob) return false;
         }
         return true;
       })
@@ -235,9 +249,10 @@ export default function ReorderWatchTab() {
         (a, b) =>
           b.consumedLastNDays - a.consumedLastNDays ||
           b.openPoNetNeed - a.openPoNetNeed ||
-          b.freeStock - a.freeStock
+          b.freeStock - a.freeStock ||
+          b.physicalStock - a.physicalStock
       );
-  }, [analysis.rows, paperTypeFilter, searchQuery]);
+  }, [analysis.rows, paperTypeFilter, searchQuery, showStockOnlySpecs]);
 
   const handleSaveInlineRol = async (row: SpecAnalysisRow, valueStr?: string) => {
     const raw = valueStr ?? rolDrafts[row.specKey] ?? String(row.reorderLevel || '');
@@ -505,6 +520,66 @@ export default function ReorderWatchTab() {
             </b>
           </div>
         )}
+
+        {row.relatedSameSizeSpecs.length > 0 && (
+          <div className="mt-1.5 pt-1.5 border-t border-border/60 text-left space-y-1 max-w-[235px] ml-auto">
+            <div className="text-[9px] font-black uppercase tracking-wide text-slate-600 dark:text-slate-400">
+              Other BF/GSM in {row.reelSize}&quot; {row.paperType}:
+            </div>
+            {(expandedRelatedSpec[row.specKey]
+              ? row.relatedSameSizeSpecs
+              : row.relatedSameSizeSpecs.slice(0, 2)
+            ).map((rel) => (
+              <div
+                key={rel.specKey}
+                className="p-1.5 rounded bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-[10px] space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-1.5 font-bold text-foreground">
+                  <span>
+                    {rel.bf !== '-' ? `${rel.bf} BF` : ''} • {rel.gsm} GSM
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Free: {Math.round(rel.freeStock)} {rel.unit}
+                  </span>
+                </div>
+                {rel.reservedStock > 0 && (
+                  <div className="text-amber-800 dark:text-amber-300 font-semibold">
+                    {rel.reservedByJobs.length > 0 ? (
+                      rel.reservedByJobs.map((jc) => (
+                        <div key={jc.jobCardId} className="flex items-center justify-between gap-1">
+                          <span className="truncate max-w-[145px]" title={`${jc.jobCardNo} - ${jc.productName}`}>
+                            🔒 JC #{jc.jobCardNo} ({jc.productName})
+                          </span>
+                          <span className="font-black shrink-0">
+                            {Math.round(jc.reservedQty)} {rel.unit}
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <span>🔒 Res: {Math.round(rel.reservedStock)} {rel.unit}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            {row.relatedSameSizeSpecs.length > 2 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedRelatedSpec((prev) => ({
+                    ...prev,
+                    [row.specKey]: !prev[row.specKey],
+                  }))
+                }
+                className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+              >
+                {expandedRelatedSpec[row.specKey]
+                  ? 'Show less specs'
+                  : `+${row.relatedSameSizeSpecs.length - 2} more BF/GSM`}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -723,6 +798,18 @@ export default function ReorderWatchTab() {
               </div>
               {fetchingOutward && <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600 ml-1" />}
             </div>
+          )}
+
+          {subView === 'ANALYZER' && (
+            <label className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-border bg-background cursor-pointer hover:bg-muted/40">
+              <input
+                type="checkbox"
+                checked={showStockOnlySpecs}
+                onChange={(e) => setShowStockOnlySpecs(e.target.checked)}
+                className="rounded border-input text-primary h-3.5 w-3.5 cursor-pointer"
+              />
+              <span>Show All Stock Specs</span>
+            </label>
           )}
 
           <button

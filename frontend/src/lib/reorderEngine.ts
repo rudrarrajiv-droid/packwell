@@ -36,6 +36,18 @@ export interface SpecReservedJobDetail {
   reservedQty: number;
 }
 
+export interface RelatedSizeStockDetail {
+  specKey: string;
+  label: string;
+  bf: string;
+  gsm: number;
+  unit: 'Kg' | 'Mtr';
+  physicalStock: number;
+  reservedStock: number;
+  freeStock: number;
+  reservedByJobs: SpecReservedJobDetail[];
+}
+
 export interface SpecAnalysisRow {
   specKey: string;
   label: string;
@@ -52,6 +64,7 @@ export interface SpecAnalysisRow {
   reelCount: number;
   alternatePlusOneStock: number;
   reservedByJobs: SpecReservedJobDetail[];
+  relatedSameSizeSpecs: RelatedSizeStockDetail[];
 
   // Open PO & FG Netting
   openPoNetNeed: number;
@@ -660,6 +673,37 @@ export function computeReorderAnalysis({
       .map((j) => ({ ...j, reservedQty: Math.round(j.reservedQty * 100) / 100 }))
       .sort((a, b) => b.reservedQty - a.reservedQty);
 
+    const relatedSameSizeSpecs: RelatedSizeStockDetail[] = [];
+    for (const [otherKey, otherMeta] of Object.entries(specMeta)) {
+      if (otherKey === specKey) continue;
+      if (otherMeta.paperType !== meta.paperType || otherMeta.reelSize !== meta.reelSize) continue;
+      const oStock = stockBySpec[otherKey];
+      if (!oStock || (oStock.physical <= 0 && oStock.reserved <= 0)) continue;
+
+      const oReservedJobs = Object.values(reservedJobsBySpec[otherKey] || {})
+        .map((j) => ({ ...j, reservedQty: Math.round(j.reservedQty * 100) / 100 }))
+        .sort((a, b) => b.reservedQty - a.reservedQty);
+
+      relatedSameSizeSpecs.push({
+        specKey: otherKey,
+        label: formatReelSpecLabel(otherMeta),
+        bf: otherMeta.bf,
+        gsm: otherMeta.gsm,
+        unit: otherMeta.unit,
+        physicalStock: Math.round(oStock.physical * 100) / 100,
+        reservedStock: Math.round(oStock.reserved * 100) / 100,
+        freeStock: Math.round(oStock.free * 100) / 100,
+        reservedByJobs: oReservedJobs,
+      });
+    }
+    relatedSameSizeSpecs.sort((a, b) => {
+      const aCompat = Math.abs(a.gsm - meta.gsm) <= 20 ? 0 : 1;
+      const bCompat = Math.abs(b.gsm - meta.gsm) <= 20 ? 0 : 1;
+      if (aCompat !== bCompat) return aCompat - bCompat;
+      if (b.reservedStock !== a.reservedStock) return b.reservedStock - a.reservedStock;
+      return b.physicalStock - a.physicalStock;
+    });
+
     const row: SpecAnalysisRow = {
       specKey,
       label: formatReelSpecLabel(meta),
@@ -675,6 +719,7 @@ export function computeReorderAnalysis({
       reelCount: stock.count,
       alternatePlusOneStock: Math.round(alternatePlusOneStock * 100) / 100,
       reservedByJobs,
+      relatedSameSizeSpecs,
 
       openPoNetNeed,
       openPoCount: poInfo.poSet.size,
