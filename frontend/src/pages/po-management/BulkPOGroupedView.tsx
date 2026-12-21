@@ -84,7 +84,6 @@ interface BulkPOGroupedViewProps {
   onOpenRM: (po: EnrichedPOItem) => void;
   onPrintJC: (jc: any) => void;
   onSecretDoubleClickPo?: (po: EnrichedPOItem) => void;
-  onDispatch: (po: EnrichedPOItem) => void;
 }
 
 export function formatIndianCurrencyCompact(val: number): string {
@@ -101,7 +100,6 @@ export default function BulkPOGroupedView({
   onOpenRM,
   onPrintJC,
   onSecretDoubleClickPo,
-  onDispatch,
 }: BulkPOGroupedViewProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [copiedGroupKey, setCopiedGroupKey] = useState<string | null>(null);
@@ -492,16 +490,6 @@ export default function BulkPOGroupedView({
                                   <span>{po.schedules.length > 0 ? `Schedule (${po.schedules.length})` : 'Schedule'}</span>
                                 </button>
                               )}
-
-                              <button
-                                type="button"
-                                onClick={() => onDispatch(po)}
-                                className="px-2 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-colors inline-flex items-center gap-1"
-                                title="Quick Dispatch (Auto-syncs FG & FIFO Schedule)"
-                              >
-                                <Truck className="w-3.5 h-3.5" />
-                                <span>Dispatch</span>
-                              </button>
                             </>
                           )}
                         </div>

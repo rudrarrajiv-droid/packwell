@@ -36,7 +36,7 @@ import {
 // Modals & Views
 import AddPOModal from './po-management/AddPOModal';
 import EditPOModal from './po-management/EditPOModal';
-import QuickDispatchModal from './po-management/QuickDispatchModal';
+import BulkPODispatchModal from './po-management/BulkPODispatchModal';
 import RMStatusModal from './po-management/RMStatusModal';
 import ManageScheduleModal from './po-management/ManageScheduleModal';
 import BulkPOGroupedView, { formatIndianCurrencyCompact, type EnrichedPOItem } from './po-management/BulkPOGroupedView';
@@ -160,10 +160,10 @@ export default function PurchaseOrders() {
 
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isBulkDispatchOpen, setIsBulkDispatchOpen] = useState(false);
   const [editingPo, setEditingPo] = useState<EnrichedPOItem | null>(null);
   const [isPoAdminUnlocked, setIsPoAdminUnlocked] = useState(false);
   const [pendingAdminPo, setPendingAdminPo] = useState<EnrichedPOItem | null>(null);
-  const [selectedPoForDispatch, setSelectedPoForDispatch] = useState<PurchaseOrder | null>(null);
   const [selectedPoForSchedule, setSelectedPoForSchedule] = useState<EnrichedPOItem | null>(null);
   const [jobCardLaunchContext, setJobCardLaunchContext] = useState<{
     po: EnrichedPOItem;
@@ -766,6 +766,16 @@ export default function PurchaseOrders() {
             </button>
 
             <button
+              type="button"
+              onClick={() => setIsBulkDispatchOpen(true)}
+              className="px-3 py-1.5 text-xs font-black rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition-all shadow-sm hover:shadow-md flex items-center gap-1.5 cursor-pointer"
+              title="Dispatch multiple pending PO items on one Invoice / Vehicle with single Freight & automatic FG OUT"
+            >
+              <Truck className="w-3.5 h-3.5" />
+              <span>Bulk Dispatch</span>
+            </button>
+
+            <button
               onClick={() => setIsAddModalOpen(true)}
               className="px-3 py-1.5 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground transition-all shadow-sm hover:shadow-md flex items-center gap-1"
             >
@@ -900,71 +910,53 @@ export default function PurchaseOrders() {
                   setPendingAdminPo(po);
                 }
               }}
-              onDispatch={(po) => setSelectedPoForDispatch(po as any)}
             />
           )
         ) : (
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left text-sm whitespace-nowrap">
+          <table className="w-full text-left text-sm">
             <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider sticky top-0 z-10 border-b border-border backdrop-blur-sm">
               <tr>
-                <th className="px-3.5 py-2.5 text-center w-10">#</th>
-                <th className="px-3.5 py-2.5">Alert & Status</th>
-                <th className="px-3.5 py-2.5">PO No & Date</th>
-                <th className="px-3.5 py-2.5">Customer Name</th>
-                <th className="px-3.5 py-2.5">Item & Artwork</th>
-                <th className="px-3.5 py-2.5 text-center">Paper RM Status</th>
-                <th className="px-3.5 py-2.5 text-right">Order Qty & Value</th>
-                <th className="px-3.5 py-2.5 text-center">Dispatch Progress</th>
-                <th className="px-3.5 py-2.5 text-right">Balance Qty</th>
-                <th className="px-3.5 py-2.5">Delivery Deadline</th>
-                <th className="px-3.5 py-2.5 text-center min-w-[210px]">Quick Actions</th>
+                <th className="px-3 py-2.5 w-[13%]">1. PI / PO No</th>
+                <th className="px-3 py-2.5 w-[31%]">2. Customer &amp; Item (RM Status)</th>
+                <th className="px-3 py-2.5 text-right w-[17%]">3. Order Qty &amp; Value</th>
+                <th className="px-3 py-2.5 text-right w-[13%]">4. Balance Qty</th>
+                <th className="px-3 py-2.5 w-[11%]">5. Delivery Date</th>
+                <th className="px-3 py-2.5 text-center w-[15%]">6. Quick Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {isLoading ? (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-muted-foreground text-sm">
+                  <td colSpan={6} className="py-12 text-center text-muted-foreground text-sm">
                     Loading Purchase Orders...
                   </td>
                 </tr>
               ) : filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-16 text-center text-muted-foreground">
+                  <td colSpan={6} className="py-16 text-center text-muted-foreground">
                     <FileText className="w-10 h-10 mx-auto text-muted mb-2 opacity-50" />
                     <p className="font-semibold text-sm">No Purchase Orders found.</p>
-                    <p className="text-xs text-muted-foreground mt-0.5">Click "+ New Purchase Order" to enter a PO.</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">Click &quot;+ New Purchase Order&quot; to enter a PO.</p>
                   </td>
                 </tr>
               ) : (
                 filteredOrders.map((po, index) => {
+                  const activeRm = po.batchRmStatus || po.rmStatus;
+
                   return (
                     <tr
                       key={po.id || index}
                       className={cn(
-                        "hover:bg-muted/30 transition-colors",
+                        "hover:bg-muted/30 transition-colors align-top",
                         po.alert.isOverdue && !po.isCompleted && "bg-red-500/[0.03]",
                         po.alert.isDueSoon && !po.isCompleted && "bg-amber-500/[0.03]"
                       )}
                     >
-                      {/* # */}
-                      <td className="px-3.5 py-2 text-center text-xs font-bold text-muted-foreground">
-                        {index + 1}
-                      </td>
-
-                      {/* Alert & Status */}
-                      <td className="px-3.5 py-2">
-                        <span className={cn(
-                          "px-2.5 py-0.5 text-[11px] rounded-full border inline-flex items-center gap-1",
-                          po.alert.badgeClass
-                        )}>
-                          {po.alert.label}
-                        </span>
-                      </td>
-
-                      {/* PO No & Date */}
-                      <td className="px-3.5 py-2">
-                        <div className="flex items-center gap-1.5">
+                      {/* 1. PI / PO No + Alert */}
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-muted-foreground">#{index + 1}</span>
                           <span
                             onDoubleClick={() => {
                               if (!isOwnerSalaryAdmin(user) || po.isDeleted) return;
@@ -979,78 +971,70 @@ export default function PurchaseOrders() {
                             {po.poNo}
                           </span>
                           {(po.orderRefType === 'PI' || (po.poNo || '').toUpperCase().startsWith('PI-')) && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-black rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20">
+                            <span className="px-1.5 py-0 text-[10px] font-black rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/20">
                               PI
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] text-muted-foreground block">{po.poDate || '-'}</span>
-                      </td>
-
-                      {/* Customer */}
-                      <td className="px-3.5 py-2">
-                        <span className="font-bold text-foreground block">{po.customerName}</span>
-                        {po.consignee && (
-                          <span className="text-[10px] text-muted-foreground block">Consignee: {po.consignee}</span>
-                        )}
-                      </td>
-
-                      {/* Item & Artwork */}
-                      <td className="px-3.5 py-2 max-w-[240px]">
-                        <span className="font-semibold text-foreground block truncate" title={po.productName}>
-                          {po.productName}
+                        <span className="text-[11px] text-muted-foreground block mt-0.5">{po.poDate || '-'}</span>
+                        <span
+                          className={cn(
+                            "mt-1 px-2 py-0.5 text-[10px] rounded-full border inline-flex items-center gap-1 w-fit",
+                            po.alert.badgeClass
+                          )}
+                        >
+                          {po.alert.label}
                         </span>
-                        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                      </td>
+
+                      {/* 2. Customer Name + Item Name underneath + Paper RM Status */}
+                      <td className="px-3 py-2.5">
+                        <div className="font-black text-foreground text-xs uppercase tracking-wide flex items-center gap-2 flex-wrap">
+                          <span>{po.customerName}</span>
+                          {po.consignee && (
+                            <span className="text-[10px] font-normal normal-case text-muted-foreground">
+                              ({po.consignee})
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-bold text-foreground text-sm mt-0.5 leading-snug" title={po.productName}>
+                          {po.productName}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                           {po.artworkNo && <span className="font-mono bg-muted/60 px-1 rounded">Art: {po.artworkNo}</span>}
                           {po.size && <span>{po.size}</span>}
+                          {po.isDeleted ? (
+                            <span className="px-2 py-0.5 rounded bg-red-500/10 text-red-700 border border-red-500/20 font-semibold">
+                              {po.deleteRemarks || 'Deleted'}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPoForRM(po)}
+                              className={cn(
+                                "px-2 py-0.5 text-[10px] rounded-md border transition-all inline-flex items-center gap-1 hover:scale-105 cursor-pointer",
+                                activeRm.badgeClass
+                              )}
+                              title="Click to view live paper stock, choose alternate deckle, or record RM purchase order"
+                            >
+                              <Layers className="w-3 h-3 shrink-0" />
+                              <span>{activeRm.label}</span>
+                            </button>
+                          )}
                         </div>
                       </td>
 
-                      {/* Paper RM Status Column — Clickable to Inspect / Resolve (or Delete Remarks if Deleted) */}
-                      <td className="px-3.5 py-2 text-center">
-                        {po.isDeleted ? (
-                          <div className="text-left max-w-[240px] mx-auto px-2.5 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20">
-                            <span className="block text-[10px] font-bold uppercase text-red-700 dark:text-red-300">
-                              Delete Remarks
-                            </span>
-                            <span className="block text-xs text-foreground break-words">
-                              {po.deleteRemarks || 'No remarks recorded'}
-                            </span>
-                            <span className="block text-[10px] text-muted-foreground mt-0.5">
-                              By {po.deletedBy || 'Admin'}
-                              {po.deletedAt ? ` • ${new Date(po.deletedAt).toLocaleDateString('en-IN')}` : ''}
-                            </span>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => setSelectedPoForRM(po)}
-                            className={cn(
-                              "px-2.5 py-1 text-xs rounded-lg border transition-all inline-flex items-center gap-1.5 shadow-2xs hover:scale-105",
-                              po.rmStatus.badgeClass
-                            )}
-                            title="Click to view live paper stock, choose alternate deckle, or record RM purchase order"
-                          >
-                            <Layers className="w-3.5 h-3.5 shrink-0" />
-                            <span>{po.rmStatus.label}</span>
-                          </button>
-                        )}
-                      </td>
-
-                      {/* Order Qty & Value */}
-                      <td className="px-3.5 py-2 text-right">
-                        <span className="font-black text-foreground block">
+                      {/* 3. Order Qty & Value + Dispatch Progress */}
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <span className="font-black text-foreground text-sm block">
                           {(po.orderQty || 0).toLocaleString('en-IN')}
                         </span>
                         <span className="text-[11px] text-muted-foreground block">
-                          ₹{(po.rate || 0).toFixed(2)} • ₹{Math.round(po.totalValue).toLocaleString('en-IN')}
+                          ₹{(po.rate || 0).toFixed(2)} • <b className="text-foreground">₹{Math.round(po.totalValue).toLocaleString('en-IN')}</b>
                         </span>
-                      </td>
-
-                      {/* Dispatch Progress */}
-                      <td className="px-3.5 py-2 text-center">
-                        <div className="w-28 mx-auto space-y-1">
+                        <div className="w-28 ml-auto mt-1 space-y-0.5">
                           <div className="flex justify-between text-[10px] font-bold">
-                            <span className="text-emerald-600">{(po.outQty || 0).toLocaleString('en-IN')}</span>
+                            <span className="text-emerald-600">Sent: {(po.outQty || 0).toLocaleString('en-IN')}</span>
                             <span className="text-muted-foreground">{po.progressPercent}%</span>
                           </div>
                           <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
@@ -1065,38 +1049,42 @@ export default function PurchaseOrders() {
                         </div>
                       </td>
 
-                      {/* Balance Qty */}
-                      <td className="px-3.5 py-2 text-right">
+                      {/* 4. Balance Qty & Pending Value */}
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         <span className={cn(
-                          "font-black text-sm",
+                          "font-black text-sm block",
                           po.balance > 0 ? "text-amber-600" : "text-emerald-600"
                         )}>
                           {(po.balance || 0).toLocaleString('en-IN')}
                         </span>
+                        <span className="text-[11px] text-muted-foreground font-semibold block mt-0.5">
+                          {po.balance > 0
+                            ? `₹${Math.round(po.pendingValue || 0).toLocaleString('en-IN')}`
+                            : 'Completed ✓'}
+                        </span>
                       </td>
 
-                      {/* Delivery Deadline */}
-                      <td className="px-3.5 py-2">
+                      {/* 5. Delivery Date */}
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         <span className="font-semibold text-foreground block text-xs">
                           {po.deliveryDate || '-'}
                         </span>
                       </td>
 
-                      {/* Actions */}
-                      <td className="px-3.5 py-2 text-center">
+                      {/* 6. Quick Actions (Job Card & Schedule — Dispatch is now via top Bulk Dispatch!) */}
+                      <td className="px-3 py-2.5 text-center">
                         {po.isDeleted ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/10 text-red-700 dark:text-red-300 border border-red-500/20 text-[11px] font-bold">
                             <Lock className="w-3 h-3" />
-                            Deleted (No. Locked)
+                            Deleted
                           </span>
                         ) : (
                           <div className="inline-flex items-center gap-1.5 flex-wrap justify-center">
-                            {/* Multi-Part Job Cards: Show existing JC chips AND keep + Part JC active while Bal. for JC > 0 */}
                             {Array.isArray(po.jobCards) && po.jobCards.map((jc: any) => (
                               <button
                                 key={jc.id}
                                 onClick={() => setPrintingJobCard(jc)}
-                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105"
+                                className="px-2 py-1 text-[11px] font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105 cursor-pointer"
                                 title={`Job Card #${jc.jobCardNo} (${Number(jc.orderQty || 0).toLocaleString('en-IN')} pcs). Click to View / Print / PDF.`}
                               >
                                 <Printer className="w-3 h-3" />
@@ -1107,7 +1095,7 @@ export default function PurchaseOrders() {
                             {!po.isCompleted && (po.balanceForJc ?? po.balance) > 0 && (
                               <button
                                 onClick={() => setJobCardLaunchContext({ po, schedule: po.nextPendingSchedule || null })}
-                                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105"
+                                className="px-2.5 py-1 text-xs font-bold rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground shadow-2xs transition-all inline-flex items-center gap-1 hover:scale-105 cursor-pointer"
                                 title={`Generate Part Job Card (Bal. for JC: ${(po.balanceForJc ?? po.balance).toLocaleString('en-IN')} pcs)`}
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
@@ -1118,23 +1106,13 @@ export default function PurchaseOrders() {
                             {!po.isCompleted && (
                               <button
                                 onClick={() => setSelectedPoForSchedule(po)}
-                                className="px-2 py-1 text-xs font-bold rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 transition-colors inline-flex items-center gap-1"
+                                className="px-2 py-1 text-xs font-bold rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 transition-colors inline-flex items-center gap-1 cursor-pointer"
                                 title="Manage Part-by-Part Delivery Schedule"
                               >
                                 <Calendar className="w-3.5 h-3.5" />
                                 <span>{po.schedules?.length > 0 ? `${po.schedules.length}` : ''}</span>
                               </button>
                             )}
-
-                            {/* 1-Click Quick Dispatch */}
-                            <button
-                              onClick={() => setSelectedPoForDispatch(po)}
-                              className="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-all inline-flex items-center gap-1"
-                              title="Quick Dispatch (Auto-syncs to Finished Goods)"
-                            >
-                              <Truck className="w-3.5 h-3.5" />
-                              <span>Dispatch</span>
-                            </button>
                           </div>
                         )}
                       </td>
@@ -1220,15 +1198,18 @@ export default function PurchaseOrders() {
         />
       )}
 
-      {/* Quick Dispatch Modal */}
-      {selectedPoForDispatch && (
-        <QuickDispatchModal
-          po={selectedPoForDispatch}
-          onClose={() => setSelectedPoForDispatch(null)}
+      {/* Bulk PO Dispatch Modal (Single Invoice + Vehicle + Freight + FG Auto-OUT) */}
+      {isBulkDispatchOpen && (
+        <BulkPODispatchModal
+          purchaseOrders={purchaseOrders}
+          initialCustomerName={
+            customerFilter !== 'ALL'
+              ? (activeCustomers.find((c: any) => c.id === customerFilter)?.name || '')
+              : ''
+          }
+          onClose={() => setIsBulkDispatchOpen(false)}
           onSuccess={() => {
-            setSelectedPoForDispatch(null);
-            queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
-            queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
+            setIsBulkDispatchOpen(false);
           }}
         />
       )}

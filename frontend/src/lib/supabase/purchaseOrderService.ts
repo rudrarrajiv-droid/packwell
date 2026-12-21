@@ -1487,3 +1487,59 @@ export const executePOQuickDispatch = async (
 
   return true;
 };
+
+export interface POBulkDispatchLogistics {
+  date: string;
+  invoiceNo: string;
+  place?: string;
+  transporterName?: string;
+  vehicleNo?: string;
+  vehicleSize?: string;
+  freight?: number;
+  holding?: number;
+  point?: string;
+  others?: string;
+  remarks?: string;
+}
+
+export interface POBulkDispatchItem {
+  poId: string;
+  quantity: number;
+}
+
+export interface POBulkDispatchPayload {
+  logistics: POBulkDispatchLogistics;
+  items: POBulkDispatchItem[];
+  allowNegativeFg?: boolean;
+  user?: string;
+}
+
+export const executePOBulkDispatch = async (
+  payload: POBulkDispatchPayload
+): Promise<boolean> => {
+  const activeUser = payload.user || 'System';
+  const { data, error } = await supabase.rpc('execute_po_bulk_dispatch', {
+    p_logistics: payload.logistics,
+    p_items: payload.items,
+    p_allow_negative_fg: Boolean(payload.allowNegativeFg),
+    p_user: activeUser,
+  });
+
+  if (error) {
+    console.error('Error in execute_po_bulk_dispatch RPC:', error);
+    throw error;
+  }
+
+  if (data !== true) {
+    throw new Error('Bulk PO dispatch RPC did not complete successfully.');
+  }
+
+  await logActivity({
+    user: activeUser,
+    action: `Bulk PO Dispatch (Inv: ${payload.logistics.invoiceNo}, ${payload.items.length} item${payload.items.length === 1 ? '' : 's'})`,
+    entity: 'purchaseOrders',
+    referenceId: payload.logistics.invoiceNo,
+  });
+
+  return true;
+};
