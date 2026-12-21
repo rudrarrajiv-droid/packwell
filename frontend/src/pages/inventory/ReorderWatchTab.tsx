@@ -60,13 +60,14 @@ export default function ReorderWatchTab() {
   const [paperTypeFilter, setPaperTypeFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Flexible Analysis Period (60d default, 30 / 60 / 90 / 180 / Custom)
-  const [analysisDays, setAnalysisDays] = useState<number>(60);
-  const [customDaysInput, setCustomDaysInput] = useState<string>('60');
+  // Flexible Analysis Period (30d default, 30 / 60 / 90 / 180 / Custom)
+  const [analysisDays, setAnalysisDays] = useState<number>(30);
+  const [customDaysInput, setCustomDaysInput] = useState<string>('30');
 
   // Inline ROL edit state (per specKey)
   const [rolDrafts, setRolDrafts] = useState<Record<string, string>>({});
   const [savingSpecKey, setSavingSpecKey] = useState<string | null>(null);
+  const [savedFlashSpecKey, setSavedFlashSpecKey] = useState<string | null>(null);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [selectedDetailSpecKey, setSelectedDetailSpecKey] = useState<string | null>(null);
   const [selectedReserveSpecKey, setSelectedReserveSpecKey] = useState<string | null>(null);
@@ -269,8 +270,15 @@ export default function ReorderWatchTab() {
   }, [analysis.rows, paperTypeFilter, searchQuery, showStockOnlySpecs]);
 
   const handleSaveInlineRol = async (row: SpecAnalysisRow, valueStr?: string) => {
-    const raw = valueStr ?? rolDrafts[row.specKey] ?? String(row.reorderLevel || '');
-    const numeric = Math.max(0, Math.round(Number(raw) || 0));
+    const raw = (valueStr ?? rolDrafts[row.specKey] ?? String(row.reorderLevel || '')).trim();
+    const fallbackVal = raw === '' && row.reorderLevel === 0 && row.tenDayAvgSuggestion > 0
+      ? row.tenDayAvgSuggestion
+      : Number(raw);
+    const numeric = Math.max(0, Math.round(fallbackVal || 0));
+    if (numeric <= 0 && row.reorderLevel === 0) {
+      alert('Kripya Reorder Level (ROL) quantity darj karein.');
+      return;
+    }
     try {
       setSavingSpecKey(row.specKey);
       const updated = await saveReorderRule(
@@ -291,6 +299,10 @@ export default function ReorderWatchTab() {
         delete next[row.specKey];
         return next;
       });
+      setSavedFlashSpecKey(row.specKey);
+      setTimeout(() => {
+        setSavedFlashSpecKey((cur) => (cur === row.specKey ? null : cur));
+      }, 2200);
     } catch (err: any) {
       alert(err?.message || 'Failed to save Reorder Level');
     } finally {
@@ -450,7 +462,7 @@ export default function ReorderWatchTab() {
   };
 
   const applyCustomDays = () => {
-    const d = Math.max(1, Math.min(365, Math.round(Number(customDaysInput) || 60)));
+    const d = Math.max(1, Math.min(365, Math.round(Number(customDaysInput) || 30)));
     setCustomDaysInput(String(d));
     setAnalysisDays(d);
   };
@@ -1025,6 +1037,9 @@ export default function ReorderWatchTab() {
                   const draftVal =
                     rolDrafts[row.specKey] ??
                     (row.reorderLevel > 0 ? String(row.reorderLevel) : '');
+                  const isDirty =
+                    rolDrafts[row.specKey] !== undefined &&
+                    Number(rolDrafts[row.specKey]) !== row.reorderLevel;
                   const linkedItemCount = row.items.filter(
                     (it) => it.productName !== 'Direct / Manual Outward'
                   ).length;
@@ -1035,7 +1050,10 @@ export default function ReorderWatchTab() {
                       onClick={() => setSelectedDetailSpecKey(row.specKey)}
                       className={cn(
                         'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer group',
-                        row.reorderLevel > 0 && 'bg-blue-500/[0.02]'
+                        row.status === 'CRITICAL' && 'bg-red-500/[0.04]',
+                        row.status === 'REORDER' && 'bg-amber-500/[0.05]',
+                        row.status === 'ORDERED' && 'bg-blue-500/[0.03]',
+                        row.status === 'SAFE' && 'bg-emerald-500/[0.02]'
                       )}
                     >
                       <td className="px-2.5 py-1.5 text-center font-bold text-muted-foreground">
@@ -1050,6 +1068,26 @@ export default function ReorderWatchTab() {
                             </span>
                           )}
                           <span>{row.label}</span>
+                          {row.status === 'CRITICAL' && (
+                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-red-600 text-white">
+                              CRITICAL
+                            </span>
+                          )}
+                          {row.status === 'REORDER' && (
+                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-amber-500 text-white">
+                              REORDER
+                            </span>
+                          )}
+                          {row.status === 'ORDERED' && (
+                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-blue-600 text-white">
+                              ORDERED
+                            </span>
+                          )}
+                          {row.status === 'SAFE' && (
+                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              SAFE
+                            </span>
+                          )}
                           <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-indigo-600 transition-colors" />
                         </div>
                         <div className="text-[10px] leading-tight text-muted-foreground">
@@ -1120,14 +1158,20 @@ export default function ReorderWatchTab() {
                             }}
                             className="w-20 px-2 py-0.5 text-xs font-bold text-right rounded border border-input bg-background"
                           />
-                          <button
-                            type="button"
-                            disabled={savingSpecKey === row.specKey}
-                            onClick={() => handleSaveInlineRol(row, draftVal)}
-                            className="px-2 py-0.5 text-[11px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
-                          >
-                            {savingSpecKey === row.specKey ? '...' : row.reorderLevel > 0 ? 'Update' : 'Set ROL'}
-                          </button>
+                          {row.reorderLevel === 0 || isDirty ? (
+                            <button
+                              type="button"
+                              disabled={savingSpecKey === row.specKey}
+                              onClick={() => handleSaveInlineRol(row, draftVal)}
+                              className="px-2 py-0.5 text-[11px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                            >
+                              {savingSpecKey === row.specKey ? '...' : row.reorderLevel > 0 ? 'Update' : 'Set ROL'}
+                            </button>
+                          ) : (
+                            <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              {savedFlashSpecKey === row.specKey ? '✓ Updated!' : '✓ Saved'}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] leading-tight mt-0.5">
                           {row.reorderLevel > 0 ? (

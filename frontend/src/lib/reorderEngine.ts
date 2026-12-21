@@ -183,14 +183,14 @@ export function computeReorderAnalysis({
   jobCards = [],
   reorderConfig,
   outwardTransactions = [],
-  analysisDays = 60,
+  analysisDays = 30,
   extraDraftPOs = [],
 }: ComputeReorderParams): {
   rows: SpecAnalysisRow[];
   summary: ReorderSummary;
   alertsBySpecKey: Record<string, SpecAnalysisRow>;
 } {
-  const safeDays = Math.max(1, Math.round(Number(analysisDays) || 60));
+  const safeDays = Math.max(1, Math.round(Number(analysisDays) || 30));
   const todayIso = new Date().toISOString().slice(0, 10);
 
   // 1. Metadata registry for all specs seen anywhere
