@@ -21,12 +21,81 @@ import FgAuditHistoryModal from './inventory/FgAuditHistoryModal';
 
 const FG_ACTIVE_CUTOFF_DATE = '2026-12-01';
 
+const getTodayIso = (): string => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+};
+
+const getCurrentYearMonth = (): string => getTodayIso().slice(0, 7);
+
+const getLastYearMonth = (): string => {
+  const now = new Date();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+};
+
+const getMonthRange = (yearMonth: string): { start: string; end: string } => {
+  const [yStr, mStr] = yearMonth.split('-');
+  const y = parseInt(yStr, 10);
+  const m = parseInt(mStr, 10);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) {
+    const today = getTodayIso();
+    return { start: today, end: today };
+  }
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    start: `${y}-${String(m).padStart(2, '0')}-01`,
+    end: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+  };
+};
+
 export default function FinishGoods() {
   const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'UNMATCHED' | 'REPORT' | 'CUSTOMER_LEDGER'>('ACTIVE');
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'ALL' | 'REGULAR' | 'NON-MOVING'>('ALL');
   const [includeEmptyUnmatched, setIncludeEmptyUnmatched] = useState(false);
-  const [reportDate, setReportDate] = useState<string>(new Date().toISOString().split('T')[0]);
+
+  const initialMonth = useMemo(() => getCurrentYearMonth(), []);
+  const initialRange = useMemo(() => getMonthRange(initialMonth), [initialMonth]);
+  const [isAllPeriod, setIsAllPeriod] = useState<boolean>(true);
+  const [selectedMonth, setSelectedMonth] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(initialRange.start);
+  const [toDate, setToDate] = useState<string>(initialRange.end);
+
+  const handleSetAllTime = () => {
+    setIsAllPeriod(true);
+    setSelectedMonth('');
+  };
+
+  const handleSelectMonth = (ym: string) => {
+    if (!ym) return;
+    const range = getMonthRange(ym);
+    setSelectedMonth(ym);
+    setFromDate(range.start);
+    setToDate(range.end);
+    setIsAllPeriod(false);
+  };
+
+  const handleSetThisMonth = () => handleSelectMonth(getCurrentYearMonth());
+  const handleSetLastMonth = () => handleSelectMonth(getLastYearMonth());
+
+  const handleFromDateChange = (val: string) => {
+    setFromDate(val);
+    if (val && toDate && val > toDate) {
+      setToDate(val);
+    }
+    setSelectedMonth('');
+    setIsAllPeriod(false);
+  };
+
+  const handleToDateChange = (val: string) => {
+    setToDate(val);
+    if (val && fromDate && val < fromDate) {
+      setFromDate(`${val.slice(0, 7)}-01`);
+    }
+    setSelectedMonth('');
+    setIsAllPeriod(false);
+  };
 
   const [isBulkInOpen, setIsBulkInOpen] = useState(false);
   const [isBulkOutOpen, setIsBulkOutOpen] = useState(false);
@@ -127,6 +196,72 @@ export default function FinishGoods() {
     });
   }, [fgList, activeProductById, decOnwardsFgIds]);
 
+  const periodResolvedFgList = useMemo(() => {
+    if (isAllPeriod) return resolvedFgList;
+
+    const txByFg = new Map<string, any[]>();
+    transactions.forEach((tx: any) => {
+      if (tx.isArchived) return;
+      const fgId = tx.finishGoodId;
+      if (!fgId) return;
+      if (!txByFg.has(fgId)) txByFg.set(fgId, []);
+      txByFg.get(fgId)!.push(tx);
+    });
+
+    return resolvedFgList.map((item: any) => {
+      const seenTxIds = new Set<string>();
+      const itemTxs: any[] = [];
+      const addList = (key?: string) => {
+        if (!key) return;
+        (txByFg.get(key) || []).forEach((tx) => {
+          if (tx.id && seenTxIds.has(tx.id)) return;
+          if (tx.id) seenTxIds.add(tx.id);
+          itemTxs.push(tx);
+        });
+      };
+      addList(item.id);
+      if (item.productId && item.productId !== item.id) addList(item.productId);
+
+      let afterRegNet = 0;
+      let afterNonNet = 0;
+      let periodIn = 0;
+      let periodOut = 0;
+      let periodRegNet = 0;
+
+      itemTxs.forEach((tx) => {
+        const txDate = String(tx.date || tx.createdAt || '').slice(0, 10);
+        if (!txDate) return;
+        const qty = Number(tx.quantity) || 0;
+        const cat = String(tx.category || '').toUpperCase();
+        const isNonMoving = cat === 'REJECTED' || cat === 'NON-MOVING';
+        const signed = tx.type === 'IN' ? qty : tx.type === 'OUT' ? -qty : 0;
+
+        if (toDate && txDate > toDate) {
+          if (isNonMoving) afterNonNet += signed;
+          else afterRegNet += signed;
+        } else if ((!fromDate || txDate >= fromDate) && (!toDate || txDate <= toDate)) {
+          if (tx.type === 'IN') periodIn += qty;
+          else if (tx.type === 'OUT') periodOut += qty;
+          if (!isNonMoving) periodRegNet += signed;
+        }
+      });
+
+      const periodClosingReg = (Number(item.closingBalance) || 0) - afterRegNet;
+      const periodClosingNon = (Number(item.nonMovingBalance) || 0) - afterNonNet;
+      const periodOpening = periodClosingReg - periodRegNet;
+
+      return {
+        ...item,
+        openingQty: periodOpening,
+        inQty: periodIn,
+        outQty: periodOut,
+        closingBalance: periodClosingReg,
+        nonMovingBalance: periodClosingNon,
+        hasPeriodActivity: periodIn > 0 || periodOut > 0,
+      };
+    });
+  }, [resolvedFgList, transactions, isAllPeriod, fromDate, toDate]);
+
   const unmatchedNonZeroCount = useMemo(() => {
     return resolvedFgList.filter((item: any) => {
       if (item.isMatchedActive) return false;
@@ -136,7 +271,7 @@ export default function FinishGoods() {
   }, [resolvedFgList]);
 
   const filteredFG = useMemo(() => {
-    return resolvedFgList.filter((item: any) => {
+    return periodResolvedFgList.filter((item: any) => {
       const searchString = `${item.productName} ${item.customerName}`.toLowerCase();
       if (!searchString.includes(search.toLowerCase())) return false;
       
@@ -145,11 +280,15 @@ export default function FinishGoods() {
       const totalBal = aReg + aNon;
 
       // Filter by Tab
-      if (activeTab === 'ACTIVE' && totalBal <= 0) return false;
-      if (activeTab === 'EMPTY' && totalBal > 0) return false;
+      if (activeTab === 'ACTIVE') {
+        if (isAllPeriod ? totalBal <= 0 : (totalBal <= 0 && !item.hasPeriodActivity)) return false;
+      }
+      if (activeTab === 'EMPTY') {
+        if (isAllPeriod ? totalBal > 0 : (totalBal > 0 || item.hasPeriodActivity)) return false;
+      }
       if (activeTab === 'UNMATCHED') {
         if (item.isMatchedActive) return false;
-        if (!includeEmptyUnmatched && totalBal === 0 && !item.hasDecActivity) return false;
+        if (!includeEmptyUnmatched && totalBal === 0 && !item.hasDecActivity && !item.hasPeriodActivity) return false;
       }
 
       // Filter by Stock Category
@@ -186,7 +325,17 @@ export default function FinishGoods() {
       if (prodCompare !== 0) return prodCompare;
       return (a.customerName || '').localeCompare(b.customerName || '');
     });
-  }, [resolvedFgList, search, stockFilter, activeTab, includeEmptyUnmatched]);
+  }, [periodResolvedFgList, search, stockFilter, activeTab, includeEmptyUnmatched, isAllPeriod]);
+
+  const { totalPeriodIn, totalPeriodOut } = useMemo(() => {
+    return filteredFG.reduce(
+      (acc: { totalPeriodIn: number; totalPeriodOut: number }, curr: any) => ({
+        totalPeriodIn: acc.totalPeriodIn + (Number(curr.inQty) || 0),
+        totalPeriodOut: acc.totalPeriodOut + (Number(curr.outQty) || 0),
+      }),
+      { totalPeriodIn: 0, totalPeriodOut: 0 }
+    );
+  }, [filteredFG]);
 
   const { totalRegValue, totalNonValue } = useMemo(() => {
     return filteredFG.reduce((acc: any, curr: any) => {
@@ -214,28 +363,38 @@ export default function FinishGoods() {
     });
   }, [filteredFG]);
 
-  // Generate Date Report
+  // Generate Month / Date Range In-Out Report
   const reportData = useMemo(() => {
     if (activeTab !== 'REPORT') return [];
-    
-    // Filter tx for the specific date
-    const txForDate = transactions.filter(tx => {
+
+    const txForPeriod = transactions.filter((tx) => {
+      if (tx.isArchived) return false;
       const d = (tx.date || tx.createdAt || '').split('T')[0];
-      return d === reportDate;
+      if (!d) return false;
+      if (isAllPeriod) return true;
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      return true;
     });
 
     // Group by finishGoodId
     const map = new Map<string, { inQty: number; outQty: number; productName: string; customerName: string }>();
 
-    txForDate.forEach(tx => {
+    txForPeriod.forEach((tx) => {
       const fgId = tx.finishGoodId;
       if (!fgId) return;
 
-      const fg = resolvedFgList.find(f => f.id === fgId || f.productId === fgId);
+      const d = (tx.date || tx.createdAt || '').split('T')[0];
+      const fg = resolvedFgList.find((f) => f.id === fgId || f.productId === fgId);
       const activeProd = activeProductById.get(fgId) || (fg?.productId ? activeProductById.get(fg.productId) : undefined);
-      const useActiveName = reportDate >= FG_ACTIVE_CUTOFF_DATE || Boolean(activeProd);
+      const useActiveName = d >= FG_ACTIVE_CUTOFF_DATE || Boolean(activeProd);
       const prodName = (useActiveName && activeProd?.itemName) || fg?.productName || tx.productName || 'Unknown Product';
       const custName = (useActiveName && activeProd?.customerName) || fg?.customerName || tx.customerName || 'Unknown Customer';
+
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        if (!`${prodName} ${custName}`.toLowerCase().includes(q)) return;
+      }
 
       if (!map.has(fgId)) {
         map.set(fgId, { inQty: 0, outQty: 0, productName: prodName, customerName: custName });
@@ -251,7 +410,34 @@ export default function FinishGoods() {
     });
 
     return Array.from(map.values()).sort((a, b) => a.customerName.localeCompare(b.customerName));
-  }, [transactions, reportDate, activeTab, resolvedFgList, activeProductById]);
+  }, [transactions, isAllPeriod, fromDate, toDate, activeTab, resolvedFgList, activeProductById, search]);
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>([getCurrentYearMonth(), getLastYearMonth()]);
+    transactions.forEach((tx: any) => {
+      const ym = String(tx.date || tx.createdAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [transactions]);
+
+  const formatMonthOption = (ym: string) => {
+    const [y, m] = ym.split('-').map(Number);
+    if (!Number.isFinite(y) || !Number.isFinite(m)) return ym;
+    return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  };
+
+  const periodLabel = useMemo(() => {
+    if (isAllPeriod) return 'All Time';
+    if (selectedMonth && /^\d{4}-\d{2}$/.test(selectedMonth)) {
+      const [y, m] = selectedMonth.split('-').map(Number);
+      return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    }
+    if (fromDate && toDate) return `${fromDate} to ${toDate}`;
+    if (fromDate) return `From ${fromDate}`;
+    if (toDate) return `Up to ${toDate}`;
+    return 'Custom Range';
+  }, [isAllPeriod, selectedMonth, fromDate, toDate]);
 
   return (
     <>
@@ -425,30 +611,133 @@ export default function FinishGoods() {
         </button>
       </div>
 
-      {/* Actions Bar */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card p-4 rounded-lg border border-border shadow-sm shrink-0">
-        {activeTab !== 'REPORT' ? (
-          <div className="flex items-center gap-4 w-full">
-            <div className="relative w-full max-w-lg">
+      {/* Actions & Month / Date-Range Bar */}
+      <div className="flex flex-col gap-3 bg-card p-3.5 rounded-lg border border-border shadow-sm shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Month & Date Range Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex bg-secondary/60 p-0.5 rounded-lg border border-border text-xs font-bold">
+              <button
+                type="button"
+                onClick={handleSetAllTime}
+                className={cn(
+                  'px-2.5 py-1 rounded-md transition-colors cursor-pointer',
+                  isAllPeriod ? 'bg-primary text-primary-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                All Time
+              </button>
+              <button
+                type="button"
+                onClick={handleSetThisMonth}
+                className={cn(
+                  'px-2.5 py-1 rounded-md transition-colors cursor-pointer',
+                  !isAllPeriod && selectedMonth === getCurrentYearMonth()
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                This Month
+              </button>
+              <button
+                type="button"
+                onClick={handleSetLastMonth}
+                className={cn(
+                  'px-2.5 py-1 rounded-md transition-colors cursor-pointer',
+                  !isAllPeriod && selectedMonth === getLastYearMonth()
+                    ? 'bg-primary text-primary-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                Last Month
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-background border border-input rounded-md px-2.5 py-1 text-xs">
+              <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
+              <span className="font-bold text-muted-foreground">Month:</span>
+              <select
+                value={isAllPeriod ? '' : selectedMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) handleSetAllTime();
+                  else handleSelectMonth(val);
+                }}
+                className="bg-transparent font-bold text-foreground focus:outline-none cursor-pointer pr-1"
+              >
+                <option value="">All Months</option>
+                {availableMonths.map((ym) => (
+                  <option key={ym} value={ym}>
+                    {formatMonthOption(ym)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-background border border-input rounded-md px-2.5 py-1 text-xs">
+              <span className="font-bold text-muted-foreground">From:</span>
+              <input
+                type="date"
+                value={isAllPeriod ? '' : fromDate}
+                onChange={(e) => handleFromDateChange(e.target.value)}
+                className="bg-transparent font-semibold text-foreground focus:outline-none cursor-pointer"
+              />
+              <span className="font-bold text-muted-foreground">To:</span>
+              <input
+                type="date"
+                value={isAllPeriod ? '' : toDate}
+                onChange={(e) => handleToDateChange(e.target.value)}
+                className="bg-transparent font-semibold text-foreground focus:outline-none cursor-pointer"
+              />
+            </div>
+          </div>
+
+          {/* Period IN / OUT Summary Pills */}
+          {activeTab !== 'CUSTOMER_LEDGER' && (
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <span className="px-2.5 py-1 rounded-md bg-secondary text-foreground border border-border">
+                Period: {periodLabel}
+              </span>
+              <span className="px-2.5 py-1 rounded-md bg-green-50 text-green-700 border border-green-200">
+                IN: +{(activeTab === 'REPORT'
+                  ? reportData.reduce((s: number, r: any) => s + (r.inQty || 0), 0)
+                  : totalPeriodIn
+                ).toLocaleString('en-IN')}
+              </span>
+              <span className="px-2.5 py-1 rounded-md bg-red-50 text-red-700 border border-red-200">
+                OUT: -{(activeTab === 'REPORT'
+                  ? reportData.reduce((s: number, r: any) => s + (r.outQty || 0), 0)
+                  : totalPeriodOut
+                ).toLocaleString('en-IN')}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {activeTab !== 'CUSTOMER_LEDGER' && (
+          <div className="flex flex-wrap items-center gap-3 w-full">
+            <div className="relative flex-1 min-w-[220px] max-w-lg">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input
                 type="text"
                 placeholder="Search by customer or product..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full pl-9 pr-4 py-2.5 border border-input rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm shadow-sm"
+                className="w-full pl-9 pr-4 py-2 border border-input rounded-md focus:outline-none focus:ring-2 focus:ring-primary text-sm shadow-sm"
               />
             </div>
-            
-            <select 
-              value={stockFilter}
-              onChange={(e) => setStockFilter(e.target.value as any)}
-              className="border border-input rounded-md px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary bg-background shadow-sm min-w-[200px]"
-            >
-              <option value="ALL">All Items</option>
-              <option value="REGULAR">Regular Stock Only</option>
-              <option value="NON-MOVING">Non-Moving Only</option>
-            </select>
+
+            {activeTab !== 'REPORT' && (
+              <select
+                value={stockFilter}
+                onChange={(e) => setStockFilter(e.target.value as any)}
+                className="border border-input rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary bg-background shadow-sm min-w-[190px]"
+              >
+                <option value="ALL">All Items</option>
+                <option value="REGULAR">Regular Stock Only</option>
+                <option value="NON-MOVING">Non-Moving Only</option>
+              </select>
+            )}
 
             {activeTab === 'UNMATCHED' && (
               <label className="flex items-center gap-2 text-xs font-semibold px-3 py-2 rounded-md border border-border bg-secondary/40 cursor-pointer shrink-0">
@@ -462,25 +751,18 @@ export default function FinishGoods() {
               </label>
             )}
           </div>
-        ) : (
-          <div className="flex items-center gap-4 w-full">
-            <label className="font-medium text-sm flex items-center">
-              <Calendar className="w-4 h-4 mr-2 text-muted-foreground" />
-              Select Date:
-            </label>
-            <input 
-              type="date"
-              value={reportDate}
-              onChange={e => setReportDate(e.target.value)}
-              className="px-3 py-2.5 text-sm rounded-md border border-input bg-background focus:outline-none focus:ring-1 focus:ring-primary font-medium shadow-sm"
-            />
-          </div>
         )}
       </div>
 
       <div className="flex-1 bg-card border border-border shadow-sm rounded-lg overflow-hidden flex flex-col">
         {activeTab === 'CUSTOMER_LEDGER' ? (
-          <CustomerLedgerTab finishGoods={resolvedFgList} transactions={transactions} />
+          <CustomerLedgerTab
+            finishGoods={resolvedFgList}
+            transactions={transactions}
+            fromDate={isAllPeriod ? undefined : fromDate}
+            toDate={isAllPeriod ? undefined : toDate}
+            isAllPeriod={isAllPeriod}
+          />
         ) : (
           <div className="flex-1 overflow-auto">
             {isLoading || (activeTab === 'REPORT' && loadingTx) ? (
@@ -508,7 +790,7 @@ export default function FinishGoods() {
                   <tr>
                     <td colSpan={4} className="px-6 py-12 text-center text-muted-foreground">
                       <FileText className="w-12 h-12 mx-auto text-muted mb-3 opacity-20" />
-                      <p>No inward or outward transactions found for {new Date(reportDate).toLocaleDateString('en-IN')}.</p>
+                      <p>No inward or outward transactions found for {periodLabel}.</p>
                     </td>
                   </tr>
                 )}
@@ -630,7 +912,7 @@ export default function FinishGoods() {
         
         <div className="p-3 border-t border-border bg-secondary/20 text-xs text-muted-foreground flex justify-between">
           <span>Showing {activeTab === 'REPORT' ? reportData.length : filteredFG.length} records</span>
-          <span>{activeTab === 'REPORT' ? 'Showing IN/OUT quantities for the selected date.' : 'Only Finished Goods are shown here. Total Value calculates only Regular stock.'}</span>
+          <span>{activeTab === 'REPORT' ? `Showing IN/OUT quantities for ${periodLabel}.` : `Only Finished Goods are shown here (${periodLabel}). Total Value calculates only Regular stock.`}</span>
         </div>
       </div>
       

@@ -10,6 +10,7 @@ import {
   calculateFullJobCosting,
   lookupAutoSaleRate,
   lookupPaperSpecRate,
+  resolveActiveProductForJobCard,
   saveCostingData,
   type SaleRateLookupContext,
 } from './jobCostingService';
@@ -61,8 +62,26 @@ export default function JobCostingDetailModal({
     return hadDpr ? (d.jobCardDate || getTodayLocalIso()) : getTodayLocalIso();
   };
 
+  const resolveDefaultManfDate = (d: JobCostingData): string => {
+    if (d.manfDate) return d.manfDate;
+    if (d.fgSyncedDate) return d.fgSyncedDate;
+    return getTodayLocalIso();
+  };
+
+  const resolveDefaultSyncToFg = (d: JobCostingData): boolean => {
+    if (!d.isDecRuleActive) return false;
+    if (d.fgSyncedTxId) return true;
+    const alreadyProcessedBefore =
+      d.manfBoxQty !== null ||
+      String(d.jobCardStatus || '').toUpperCase() === 'COMPLETED' ||
+      Number(d.jobCardProducedQty || 0) > 0;
+    return !alreadyProcessedBefore;
+  };
+
   const [data, setData] = useState<JobCostingData>(initialData);
   const [dprDateInput, setDprDateInput] = useState<string>(() => resolveDefaultDprDate(initialData));
+  const [manfDateInput, setManfDateInput] = useState<string>(() => resolveDefaultManfDate(initialData));
+  const [syncToFg, setSyncToFg] = useState<boolean>(() => resolveDefaultSyncToFg(initialData));
   const [convRateInput, setConvRateInput] = useState<string>(String(initialData.conversionRateUsed));
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingMaster, setIsSyncingMaster] = useState(false);
@@ -73,8 +92,20 @@ export default function JobCostingDetailModal({
   useEffect(() => {
     setData(initialData);
     setDprDateInput(resolveDefaultDprDate(initialData));
+    setManfDateInput(resolveDefaultManfDate(initialData));
+    setSyncToFg(resolveDefaultSyncToFg(initialData));
     setConvRateInput(String(initialData.conversionRateUsed));
   }, [initialData]);
+
+  const activeProductMatch = useMemo(
+    () =>
+      resolveActiveProductForJobCard(
+        data,
+        rateLookupContext.products || [],
+        rateLookupContext.finishGoods || []
+      ),
+    [data, rateLookupContext.products, rateLookupContext.finishGoods]
+  );
 
   const runRecalculate = (
     prev: JobCostingData,
@@ -84,7 +115,8 @@ export default function JobCostingDetailModal({
     layers: JobCostingLayer[],
     conversionRateUsed: number,
     isConversionRateLocked: boolean,
-    overrideDprDate?: string | null
+    overrideDprDate?: string | null,
+    overrideManfDate?: string | null
   ): JobCostingData => {
     return calculateFullJobCosting(
       {
@@ -92,6 +124,17 @@ export default function JobCostingDetailModal({
         jobCardNo: prev.jobCardNo,
         jobCardDate: prev.jobCardDate,
         dprDate: overrideDprDate !== undefined ? overrideDprDate : prev.dprDate,
+        manfDate: overrideManfDate !== undefined ? overrideManfDate : prev.manfDate,
+        isDecRuleActive: prev.isDecRuleActive,
+        ups: prev.ups,
+        cutSize: prev.cutSize,
+        flute: prev.flute,
+        jobCardStatus: prev.jobCardStatus,
+        jobCardProducedQty: prev.jobCardProducedQty,
+        fgSyncedQty: prev.fgSyncedQty,
+        fgSyncedDate: prev.fgSyncedDate,
+        fgSyncedProductId: prev.fgSyncedProductId,
+        fgSyncedTxId: prev.fgSyncedTxId,
         jobName: prev.jobName,
         productId: prev.productId,
         customerId: prev.customerId,
@@ -430,22 +473,60 @@ export default function JobCostingDetailModal({
     }));
   };
 
+  const handleManfDateChange = (val: string) => {
+    setManfDateInput(val);
+    setData((prev) => ({
+      ...prev,
+      manfDate: val || null,
+    }));
+  };
+
   const handleSave = async () => {
+    if (data.isDecRuleActive && syncToFg && data.manfBoxQty !== null && data.manfBoxQty > 0 && !activeProductMatch) {
+      alert(
+        'Active Master Data me is item ka product nahi mila. Legacy item se Finish Goods me IN nahi kiya ja sakta — kripya pehle Active Master Data me product verify karein ya "Sync to Active FG" uncheck karein.'
+      );
+      return;
+    }
+
     setIsSaving(true);
     try {
       const hasDpr = data.layers.some((l) => l.dprWeight !== null);
       const effectiveDprDate = hasDpr ? (dprDateInput || data.dprDate || getTodayLocalIso()) : null;
+      const hasManf = data.manfBoxQty !== null && data.manfBoxQty > 0;
+      const effectiveManfDate = data.isDecRuleActive && hasManf
+        ? (manfDateInput || data.manfDate || getTodayLocalIso())
+        : (data.manfDate ?? null);
+
       const payloadToSave: JobCostingData = {
         ...data,
         dprDate: effectiveDprDate,
+        manfDate: effectiveManfDate,
       };
-      await saveCostingData(data.jobCardId, payloadToSave, user?.name || 'System');
-      onSaved({ ...payloadToSave, isConversionRateLocked: true });
+
+      const shouldMarkCompleted = Boolean(data.isDecRuleActive && hasManf);
+      const shouldSyncFg = Boolean(data.isDecRuleActive && syncToFg && (hasManf || data.fgSyncedTxId));
+
+      const savedResult = await saveCostingData(
+        data.jobCardId,
+        payloadToSave,
+        user?.name || 'System',
+        data.isDecRuleActive
+          ? {
+              syncToFg: shouldSyncFg,
+              markJobCompleted: shouldMarkCompleted,
+              activeProduct: activeProductMatch,
+            }
+          : undefined
+      );
+
+      setData(savedResult);
+      onSaved({ ...savedResult, isConversionRateLocked: true });
       setSavedSuccess(true);
-      setTimeout(() => setSavedSuccess(false), 2500);
-    } catch (e) {
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } catch (e: any) {
       console.error(e);
-      alert('Error saving costing data.');
+      alert(e?.message || 'Error saving costing data.');
     } finally {
       setIsSaving(false);
     }
@@ -714,7 +795,7 @@ export default function JobCostingDetailModal({
           {/* User Inputs: Manufactured Box Qty + Auto/Editable Sale Rate + Conversion Rate Control */}
           <div className="bg-secondary/30 p-4 rounded-xl border border-border space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Manf Box Qty */}
+              {/* Manf Box Qty + Manf FG Date (Dec 2026+) */}
               <div className="flex flex-wrap items-center gap-2">
                 <label className="text-xs font-bold text-foreground uppercase tracking-wider">
                   Manufactured Box Qty:
@@ -730,6 +811,40 @@ export default function JobCostingDetailModal({
                 <span className="text-xs text-muted-foreground font-semibold">
                   (Order: {data.orderBoxQty.toLocaleString()})
                 </span>
+                {data.isDecRuleActive && (
+                  <>
+                    <span
+                      className={cn(
+                        'px-2 py-0.5 rounded-full text-[10px] font-black border',
+                        data.manfBoxQty !== null && data.manfBoxQty > data.orderBoxQty
+                          ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                          : 'bg-slate-100 text-slate-700 border-slate-300'
+                      )}
+                      title="Paper & Box calculation effective qty"
+                    >
+                      Paper Calc:{' '}
+                      {(data.manfBoxQty !== null
+                        ? Math.max(data.orderBoxQty, data.manfBoxQty)
+                        : data.orderBoxQty
+                      ).toLocaleString()}{' '}
+                      Nos
+                    </span>
+                    <div
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border-2 border-emerald-300 shadow-xs"
+                      title="Finish Goods me kis date par IN karna hai (Manf Date)"
+                    >
+                      <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="text-[10px] font-black text-emerald-950 uppercase">Manf / FG Date:</span>
+                      <input
+                        type="date"
+                        min="2026-12-01"
+                        value={manfDateInput}
+                        onChange={(e) => handleManfDateChange(e.target.value)}
+                        className="bg-transparent text-xs font-black text-emerald-800 focus:outline-none cursor-pointer"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* Sale Rate Input + Source Badge + Refresh / Sync */}
@@ -780,6 +895,46 @@ export default function JobCostingDetailModal({
                   )}
               </div>
             </div>
+
+            {/* Dec 2026+: Auto Finish Goods Inward & Job Card Completion Bar */}
+            {data.isDecRuleActive && (data.manfBoxQty !== null || data.fgSyncedTxId) && (
+              <div className="pt-2.5 border-t border-border/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer font-bold text-emerald-950 dark:text-emerald-200">
+                  <input
+                    type="checkbox"
+                    checked={syncToFg}
+                    onChange={(e) => setSyncToFg(e.target.checked)}
+                    className="rounded border-emerald-400 text-emerald-600 h-4 w-4 cursor-pointer"
+                  />
+                  <span>
+                    Save par Active Finish Goods me IN karein ({manfDateInput || 'Today'}) &amp; Job Card COMPLETED mark karein
+                  </span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  {activeProductMatch ? (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                      Active Master: {activeProductMatch.itemName} ({activeProductMatch.customerName})
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-300 font-bold">
+                      ⚠ Active Master Data match nahi mila (Legacy se IN blocked)
+                    </span>
+                  )}
+                  {data.fgSyncedTxId ? (
+                    <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-900 border border-blue-300 font-bold">
+                      ✓ Synced: {data.fgSyncedQty?.toLocaleString()} pcs ({data.fgSyncedDate})
+                    </span>
+                  ) : (String(data.jobCardStatus || '').toUpperCase() === 'COMPLETED' ||
+                      Number(data.jobCardProducedQty || 0) > 0 ||
+                      initialData.manfBoxQty !== null) ? (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-semibold">
+                      ⚠ Pehle se Completed/Saved — FG entry pehle hi ho chuki ho to unchecked rakhein
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            )}
 
             {/* Conversion Cost Rate Preview / Lock + Recalculate Row */}
             <div className="pt-3 border-t border-border/70 space-y-2.5">
@@ -947,7 +1102,11 @@ export default function JobCostingDetailModal({
                   const dprEqKg = isHdpe && layer.dprWeight !== null
                     ? (layer.dprWeightKg ?? hdpeMtrToKg(layer.dprWeight, layerReelSize))
                     : null;
-                  const perBoxQty = data.orderBoxQty > 0 ? (layer.allocatedWeight || 0) / data.orderBoxQty : 0;
+                  const effectiveCalcQty =
+                    data.isDecRuleActive && data.manfBoxQty !== null
+                      ? Math.max(data.orderBoxQty, data.manfBoxQty)
+                      : data.orderBoxQty;
+                  const perBoxQty = effectiveCalcQty > 0 ? (layer.allocatedWeight || 0) / effectiveCalcQty : 0;
                   const perBoxCost = layer.perBoxCost ?? Math.round(perBoxQty * (layer.reelRate || 0) * 100) / 100;
 
                   const baseWt = layer.baseWeightWithoutFlute && layer.baseWeightWithoutFlute > 0

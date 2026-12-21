@@ -14,6 +14,7 @@ export interface JobCostingLayer {
   fluteCode?: string; // e.g. 'A', 'B', 'C', 'E'
   fluteFactor?: number; // 1.5 for A Flute (+50%), 1.4 for B Flute (+40%), 1.0 for Liners
   baseWeightWithoutFlute?: number; // Raw weight before flute take-up (+40% B / +50% A)
+  baseRequiredWeight?: number; // Required weight at original orderBoxQty (Kg for paper, Mtr for HDPE)
   allocatedWeight: number; // Kg for paper, Mtr for HDPE
   allocatedWeightKg?: number; // Always Kg (for HDPE: Mtr * reelSize / 500)
   reelRate: number; // ₹/Kg for paper, ₹/Mtr for HDPE
@@ -33,6 +34,17 @@ export interface JobCostingData {
   jobCardNo: string;
   jobCardDate: string;
   dprDate?: string | null; // Effective DPR / machine run date (determines month in P/L)
+  manfDate?: string | null; // Manufactured Box Qty / FG Inward date (Dec 2026+ workflow)
+  isDecRuleActive?: boolean; // True when Job Card created on/after 2026-12-01
+  ups?: number;
+  cutSize?: number;
+  flute?: string;
+  jobCardStatus?: string | null;
+  jobCardProducedQty?: number | null;
+  fgSyncedQty?: number | null;
+  fgSyncedDate?: string | null;
+  fgSyncedProductId?: string | null;
+  fgSyncedTxId?: string | null;
   jobName: string;
   productId?: string | null;
   customerId?: string | null;

@@ -491,6 +491,8 @@ export default function JobCosting() {
     setSelectedCosting(updated);
     queryClient.invalidateQueries({ queryKey: ['jobcards'] });
     queryClient.invalidateQueries({ queryKey: ['reels'] });
+    queryClient.invalidateQueries({ queryKey: ['finishGoods'] });
+    queryClient.invalidateQueries({ queryKey: ['finishGoodTransactions'] });
   };
 
   const handleExportExcel = () => {

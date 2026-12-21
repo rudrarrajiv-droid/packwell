@@ -69,7 +69,11 @@ function summarizePaperRows(rows: PaperPLRow[]): PaperSummaryStats {
   let totalProfitVal = 0;
 
   for (const row of rows) {
-    totalBoxQty += Number(row.raw.orderBoxQty || 0);
+    const effBoxQty =
+      row.raw.isDecRuleActive && row.raw.manfBoxQty !== null
+        ? Math.max(Number(row.raw.orderBoxQty || 0), Number(row.raw.manfBoxQty || 0))
+        : Number(row.raw.orderBoxQty || 0);
+    totalBoxQty += effBoxQty;
     totalAllocatedWtKg += row.allocatedWtKg;
     totalAllocatedVal += row.allocatedVal;
     totalDprWtKg += row.dprWtKg;
@@ -528,7 +532,14 @@ export default function PaperPLReportTab({
                           {Number(row.raw.orderBoxQty || 0).toLocaleString('en-IN')}
                         </div>
                         {row.raw.manfBoxQty !== null && (
-                          <div className="text-[10px] text-muted-foreground font-semibold">
+                          <div
+                            className={cn(
+                              'text-[10px] font-semibold',
+                              row.raw.isDecRuleActive && row.raw.manfBoxQty > row.raw.orderBoxQty
+                                ? 'text-indigo-700 font-bold'
+                                : 'text-muted-foreground'
+                            )}
+                          >
                             Manf: {row.raw.manfBoxQty.toLocaleString('en-IN')}
                           </div>
                         )}

@@ -1,11 +1,15 @@
 import type { JobCostingData, JobCostingLayer, SaleRateSource } from './jobCostingTypes';
+import { supabase } from '../../lib/supabase/config';
+import { logActivity } from '../../lib/supabase/activityLogService';
 import { updateJobCard } from '../../lib/supabase/jobCardService';
 import { unreserveAllReelsForJobCard } from '../../lib/supabase/reelService';
+import { isLegacyMasterRecord } from '../../lib/supabase/productService';
 import { DEFAULT_STANDARD_CONVERSION_COST } from '../../lib/conversionCostService';
 import {
   isFluteLayer,
   getLayerFluteType,
   getFluteTakeUpFactor,
+  calculateLayerWeight,
   isHdpeLayer,
   calculateHdpeConsumption,
   hdpeMtrToKg,
@@ -14,6 +18,110 @@ import {
 
 const STORAGE_KEY_PREFIX = 'packwell_job_costing_';
 export const DEFAULT_SCRAP_PERCENT = 5;
+export const JOB_COSTING_DEC_CUTOFF = '2026-12-01';
+
+/**
+ * Strictly distinguishes December 2026 onwards Job Cards from November 2026 & earlier.
+ * Old (pre-Dec 2026) data must remain untouched with its original calculation & save flow.
+ */
+export const isDec2026OrLaterJobCard = (jobCardOrDate: {
+  createdAt?: string | null;
+  created_at?: string | null;
+  targetDate?: string | null;
+  target_date?: string | null;
+  jobCardDate?: string | null;
+}): boolean => {
+  const raw =
+    jobCardOrDate.createdAt ||
+    jobCardOrDate.created_at ||
+    jobCardOrDate.targetDate ||
+    jobCardOrDate.target_date ||
+    jobCardOrDate.jobCardDate ||
+    '';
+  const iso = String(raw).trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && iso >= JOB_COSTING_DEC_CUTOFF;
+};
+
+export interface ActiveProductMatch {
+  id: string;
+  itemName: string;
+  customerId: string;
+  customerName: string;
+  rate: number;
+}
+
+/**
+ * Resolves the canonical Active Master Data product (never legacy) for Finish Goods inward.
+ */
+export const resolveActiveProductForJobCard = (
+  jobCardOrCosting: {
+    productId?: string | null;
+    productName?: string | null;
+    jobName?: string | null;
+    customerName?: string | null;
+  },
+  products: any[] = [],
+  finishGoods: any[] = []
+): ActiveProductMatch | null => {
+  const activeProducts = (products || []).filter(
+    (p: any) => p && !p.isArchived && !isLegacyMasterRecord(p)
+  );
+  if (activeProducts.length === 0) return null;
+
+  const jcProdId = String(jobCardOrCosting.productId || '').trim();
+  const itemName = String(jobCardOrCosting.productName || jobCardOrCosting.jobName || '')
+    .trim()
+    .toLowerCase();
+  const custName = String(jobCardOrCosting.customerName || '')
+    .trim()
+    .toLowerCase();
+
+  let matched = jcProdId ? activeProducts.find((p: any) => p.id === jcProdId) : undefined;
+
+  if (!matched && itemName && custName) {
+    matched = activeProducts.find(
+      (p: any) =>
+        String(p.itemName || '').trim().toLowerCase() === itemName &&
+        String(p.customerName || '').trim().toLowerCase() === custName
+    );
+  }
+
+  if (!matched && itemName) {
+    const byName = activeProducts.filter(
+      (p: any) => String(p.itemName || '').trim().toLowerCase() === itemName
+    );
+    if (byName.length === 1) {
+      matched = byName[0];
+    }
+  }
+
+  if (!matched) return null;
+
+  const activeFg = (finishGoods || []).find(
+    (fg: any) => fg && !fg.isArchived && (fg.productId === matched.id || fg.id === matched.id)
+  );
+  const resolvedRate = Number(
+    (activeFg && Number(activeFg.rate) > 0 ? activeFg.rate : 0) ||
+      matched.customerRate ||
+      matched.rate ||
+      matched.actualCosting ||
+      0
+  );
+
+  return {
+    id: matched.id,
+    itemName: matched.itemName || '',
+    customerId: matched.customerId || '',
+    customerName: matched.customerName || '',
+    rate: Number.isFinite(resolvedRate) ? resolvedRate : 0,
+  };
+};
+
+export interface SaveCostingOptions {
+  syncToFg?: boolean;
+  markJobCompleted?: boolean;
+  activeProduct?: ActiveProductMatch | null;
+}
 
 export const getStoredCostingData = (jobCardId: string): JobCostingData | null => {
   try {
@@ -28,47 +136,105 @@ export const getStoredCostingData = (jobCardId: string): JobCostingData | null =
 export const saveCostingData = async (
   jobCardId: string,
   costingData: JobCostingData,
-  user: string = 'System'
-): Promise<void> => {
-  const lockedPayload: JobCostingData = {
+  user: string = 'System',
+  options?: SaveCostingOptions
+): Promise<JobCostingData> => {
+  let lockedPayload: JobCostingData = {
     ...costingData,
     isConversionRateLocked: true,
     lastUpdated: new Date().toISOString(),
   };
 
-  // 1. Save to localStorage immediately for instant local persistence
-  try {
-    localStorage.setItem(
-      `${STORAGE_KEY_PREFIX}${jobCardId}`,
-      JSON.stringify(lockedPayload)
-    );
-  } catch (e) {
-    console.error('Error writing costing to localStorage', e);
-  }
+  // Dec 2026+ workflow: atomic RPC syncs costingData, Job Card COMPLETED status, and Active FG inward
+  if (lockedPayload.isDecRuleActive && (options?.syncToFg || options?.markJobCompleted)) {
+    const activeProd = options?.activeProduct;
+    if (options?.syncToFg && !activeProd) {
+      throw new Error(
+        'Active Master Data me is item ka product nahi mila. Legacy data se Finish Goods me IN nahi kiya ja sakta — kripya pehle Active Master Data me product verify/create karein.'
+      );
+    }
 
-  // 2. Persist to Supabase in job_cards record
-  try {
-    await updateJobCard(
-      jobCardId,
-      { costingData: lockedPayload },
+    const { data: rpcCosting, error: rpcErr } = await supabase.rpc(
+      'sync_job_costing_completion_and_fg',
+      {
+        p_job_id: jobCardId,
+        p_costing_data: lockedPayload,
+        p_sync_fg: Boolean(options?.syncToFg),
+        p_fg_product_id: activeProd?.id || null,
+        p_fg_product_name: activeProd?.itemName || lockedPayload.jobName || null,
+        p_fg_customer_id: activeProd?.customerId || lockedPayload.customerId || null,
+        p_fg_customer_name: activeProd?.customerName || lockedPayload.customerName || null,
+        p_fg_rate: activeProd?.rate || lockedPayload.saleRatePerBox || 0,
+        p_manf_qty: lockedPayload.manfBoxQty,
+        p_manf_date: lockedPayload.manfDate || null,
+        p_mark_completed: Boolean(options?.markJobCompleted),
+        p_user: user || 'System',
+      }
+    );
+
+    if (rpcErr) {
+      console.error('Error in sync_job_costing_completion_and_fg RPC:', rpcErr);
+      throw rpcErr;
+    }
+
+    if (rpcCosting && typeof rpcCosting === 'object') {
+      lockedPayload = rpcCosting as JobCostingData;
+    }
+
+    try {
+      localStorage.setItem(
+        `${STORAGE_KEY_PREFIX}${jobCardId}`,
+        JSON.stringify(lockedPayload)
+      );
+    } catch (e) {
+      console.error('Error writing costing to localStorage', e);
+    }
+
+    await logActivity({
       user,
-      { log: true, logAction: 'SAVE_JOB_COSTING' }
-    );
-  } catch (e) {
-    console.warn('Could not sync costing to Supabase, local cache retained:', e);
+      action: options?.syncToFg ? 'SAVE_JOB_COSTING_WITH_FG_SYNC' : 'SAVE_JOB_COSTING',
+      entity: 'jobCards',
+      referenceId: jobCardId,
+      details: options?.syncToFg
+        ? `Saved Job Costing for #${lockedPayload.jobCardNo} & synced ${lockedPayload.manfBoxQty ?? 0} pcs to Active FG (${lockedPayload.manfDate || 'Today'})`
+        : undefined,
+    });
+  } else {
+    // Legacy / Pre-Dec 2026 OR regular costing save without completion/FG sync
+    try {
+      localStorage.setItem(
+        `${STORAGE_KEY_PREFIX}${jobCardId}`,
+        JSON.stringify(lockedPayload)
+      );
+    } catch (e) {
+      console.error('Error writing costing to localStorage', e);
+    }
+
+    try {
+      await updateJobCard(
+        jobCardId,
+        { costingData: lockedPayload },
+        user,
+        { log: true, logAction: 'SAVE_JOB_COSTING' }
+      );
+    } catch (e) {
+      console.warn('Could not sync costing to Supabase, local cache retained:', e);
+    }
   }
 
-  // 3. Automatically unreserve all reels when DPR weight is filled for layers
-  const hasDpr = costingData.layers.some(
+  // Automatically unreserve all reels when DPR weight is filled for layers
+  const hasDpr = lockedPayload.layers.some(
     (l) => l.dprWeight !== null && Number(l.dprWeight) > 0
   );
   if (hasDpr) {
     try {
-      await unreserveAllReelsForJobCard(jobCardId, costingData.jobCardNo, user);
+      await unreserveAllReelsForJobCard(jobCardId, lockedPayload.jobCardNo, user);
     } catch (unresErr) {
       console.warn('Could not auto-unreserve reels on costing save:', unresErr);
     }
   }
+
+  return lockedPayload;
 };
 
 export interface SaleRateLookupContext {
@@ -302,6 +468,17 @@ export const calculateFullJobCosting = (
     | 'jobCardNo'
     | 'jobCardDate'
     | 'dprDate'
+    | 'manfDate'
+    | 'isDecRuleActive'
+    | 'ups'
+    | 'cutSize'
+    | 'flute'
+    | 'jobCardStatus'
+    | 'jobCardProducedQty'
+    | 'fgSyncedQty'
+    | 'fgSyncedDate'
+    | 'fgSyncedProductId'
+    | 'fgSyncedTxId'
     | 'jobName'
     | 'productId'
     | 'customerId'
@@ -319,18 +496,66 @@ export const calculateFullJobCosting = (
   conversionRateUsed: number
 ): JobCostingData => {
   const orderQty = current.orderBoxQty || 0;
+  const isDecRule = Boolean(current.isDecRuleActive);
+  // Dec 2026+ rule: use orderQty when manfBoxQty is empty or <= orderQty; use manfBoxQty only when > orderQty
+  const effectiveCalcQty =
+    isDecRule && manfBoxQty !== null ? Math.max(orderQty, manfBoxQty) : orderQty;
   const lessBoxQty = manfBoxQty !== null ? Math.max(0, orderQty - manfBoxQty) : 0;
+
+  const upsVal = Number(current.ups) > 0 ? Number(current.ups) : 1;
+  const cutSizeVal = Number(current.cutSize || 0);
+  const fluteVal = current.flute || '';
 
   const updatedLayers: JobCostingLayer[] = layers.map((l) => {
     const isHdpe = Boolean(l.isHdpe || isHdpeLayer(l));
     const unit: 'Kg' | 'Mtr' = isHdpe ? 'Mtr' : 'Kg';
     const layerReelSize = parseFloat(String(l.reelSize || 0)) || 0;
+    const baseReqWt = l.baseRequiredWeight ?? l.allocatedWeight ?? 0;
+
+    let effectiveAllocWt = l.allocatedWeight || 0;
+    let baseWeightWithoutFlute = l.baseWeightWithoutFlute;
+
+    if (isDecRule) {
+      if (effectiveCalcQty <= orderQty || orderQty <= 0) {
+        effectiveAllocWt = baseReqWt;
+      } else if (isHdpe) {
+        effectiveAllocWt =
+          cutSizeVal > 0
+            ? calculateHdpeConsumption(cutSizeVal, upsVal, effectiveCalcQty, layerReelSize).totalMtr
+            : Math.round(baseReqWt * (effectiveCalcQty / orderQty) * 100) / 100;
+      } else {
+        const gsmVal = Number(l.gsm || 0);
+        const effNoOfPaper = Math.ceil(effectiveCalcQty / upsVal);
+        effectiveAllocWt =
+          layerReelSize > 0 && cutSizeVal > 0 && gsmVal > 0 && effNoOfPaper > 0
+            ? calculateLayerWeight(
+                layerReelSize,
+                cutSizeVal,
+                gsmVal,
+                effNoOfPaper,
+                l,
+                l.layerIndex,
+                fluteVal
+              )
+            : Math.round(baseReqWt * (effectiveCalcQty / orderQty) * 100) / 100;
+      }
+
+      if (isHdpe) {
+        baseWeightWithoutFlute = hdpeMtrToKg(effectiveAllocWt, layerReelSize);
+      } else {
+        const fFactor = l.isFlute ? (l.fluteFactor || 1.4) : 1.0;
+        baseWeightWithoutFlute =
+          l.isFlute && fFactor > 0
+            ? Math.round((effectiveAllocWt / fFactor) * 100) / 100
+            : effectiveAllocWt;
+      }
+    }
 
     const reelRate = Number(l.reelRate || 0);
-    const allocatedValue = Math.round((l.allocatedWeight || 0) * reelRate);
+    const allocatedValue = Math.round(effectiveAllocWt * reelRate);
     const allocatedWeightKg = isHdpe
-      ? hdpeMtrToKg(l.allocatedWeight || 0, layerReelSize)
-      : (l.allocatedWeight || 0);
+      ? hdpeMtrToKg(effectiveAllocWt, layerReelSize)
+      : effectiveAllocWt;
 
     const dprWeight =
       l.dprWeight !== null && l.dprWeight !== undefined ? Number(l.dprWeight) : null;
@@ -342,7 +567,7 @@ export const calculateFullJobCosting = (
         : null;
     const dprValue = dprWeight !== null ? Math.round(dprWeight * reelRate) : null;
 
-    const paperWeightPerBox = orderQty > 0 ? l.allocatedWeight / orderQty : 0;
+    const paperWeightPerBox = effectiveCalcQty > 0 ? effectiveAllocWt / effectiveCalcQty : 0;
     const perBoxCost = Math.round(paperWeightPerBox * reelRate * 100) / 100;
     const lessBoxWeightLoss = Math.round(lessBoxQty * paperWeightPerBox * 100) / 100;
     const lessBoxValueLoss = Math.round(lessBoxWeightLoss * reelRate);
@@ -351,6 +576,9 @@ export const calculateFullJobCosting = (
       ...l,
       isHdpe,
       unit,
+      baseRequiredWeight: baseReqWt,
+      baseWeightWithoutFlute,
+      allocatedWeight: effectiveAllocWt,
       reelRate,
       allocatedWeightKg,
       allocatedValue,
@@ -479,6 +707,7 @@ export const buildJobCostingData = (
   const snapshot = jobCard.productSnapshot || {};
   const orderBoxQty = Number(jobCard.orderQty || jobCard.quantity || 0);
   const isCorrectedJobCard = Boolean(jobCard.lastCorrectedAt);
+  const isDecRuleActive = isDec2026OrLaterJobCard(jobCard);
 
   // Map of reel rates from inventory
   const reelRateMap: Record<string, number> = {};
@@ -515,15 +744,35 @@ export const buildJobCostingData = (
     let reelNumber = '';
     let reelSize = layer.reqSize || snapshot.reelSize || '';
     let allocatedWeight = 0;
+    let baseRequiredWeight = Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
 
     if (isHdpe) {
       reelNumber = Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0
         ? layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ')
         : String(layer.allocatedReelNumber || '');
-      allocatedWeight =
+      baseRequiredWeight =
         snapCutSize > 0 && orderBoxQty > 0
           ? calculateHdpeConsumption(snapCutSize, ups, orderBoxQty, snapReelSize).totalMtr
-          : Number(layer.requiredWeight || layer.calculatedWeight || layer.weight || 0);
+          : baseRequiredWeight;
+      allocatedWeight = baseRequiredWeight;
+      if (snapReelSize > 0) reelSize = snapReelSize;
+    } else if (isDecRuleActive) {
+      // Dec 2026+ rule: Always use Job Card Required Weight (from product spec) rather than physical allocatedReels
+      reelNumber = Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0
+        ? layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ')
+        : String(layer.allocatedReelNumber || '');
+      if (snapReelSize > 0 && snapCutSize > 0 && gsm > 0 && noOfPaper > 0) {
+        baseRequiredWeight = calculateLayerWeight(
+          snapReelSize,
+          snapCutSize,
+          gsm,
+          noOfPaper,
+          layer,
+          idx,
+          snapshot.flute
+        );
+      }
+      allocatedWeight = baseRequiredWeight;
       if (snapReelSize > 0) reelSize = snapReelSize;
     } else if (layer.allocatedReels && Array.isArray(layer.allocatedReels) && layer.allocatedReels.length > 0) {
       reelNumber = layer.allocatedReels.map((r: any) => r.reelNumber).filter(Boolean).join(', ');
@@ -557,7 +806,7 @@ export const buildJobCostingData = (
         String(savedLayer!.bf || '').trim() !== String(bf || '').trim() ||
         String(savedLayer!.paperType || '').trim() !== String(paperType || '').trim());
     const allocSpecMismatch = Boolean(
-      isCorrectedJobCard &&
+      (isCorrectedJobCard || isDecRuleActive) &&
       !isHdpe &&
       firstAlloc &&
       ((Number(firstAlloc.gsm || 0) > 0 && Number(firstAlloc.gsm || 0) !== gsm) ||
@@ -616,6 +865,7 @@ export const buildJobCostingData = (
       fluteCode,
       fluteFactor,
       baseWeightWithoutFlute,
+      baseRequiredWeight,
       allocatedWeight,
       reelRate,
       allocatedValue: 0,
@@ -674,6 +924,17 @@ export const buildJobCostingData = (
       jobCardDate:
         jobCard.targetDate || (jobCard.createdAt ? String(jobCard.createdAt).slice(0, 10) : ''),
       dprDate: saved?.dprDate ?? null,
+      manfDate: saved?.manfDate ?? null,
+      isDecRuleActive,
+      ups,
+      cutSize: snapCutSize,
+      flute: String(snapshot.flute || ''),
+      jobCardStatus: jobCard.status ?? null,
+      jobCardProducedQty: jobCard.producedQty ?? null,
+      fgSyncedQty: saved?.fgSyncedQty ?? null,
+      fgSyncedDate: saved?.fgSyncedDate ?? null,
+      fgSyncedProductId: saved?.fgSyncedProductId ?? null,
+      fgSyncedTxId: saved?.fgSyncedTxId ?? null,
       jobName: jobCard.productName || snapshot.itemName || 'Unnamed Job',
       productId: jobCard.productId ?? null,
       customerId: jobCard.customerId ?? null,
