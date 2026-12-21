@@ -629,7 +629,9 @@ export default function JobCards() {
                     ...allocatingJobCard.productSnapshot,
                     layers
                   },
-                  reelAllocationSkipped: false
+                  reelAllocationSkipped: false,
+                  lastCorrectedAt: null,
+                  lastCorrectedBy: null,
                 };
 
                 // Phase 3: Inject approval metadata if needed

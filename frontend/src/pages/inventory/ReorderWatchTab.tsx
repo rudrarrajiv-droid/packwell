@@ -6,13 +6,12 @@ import {
   Calendar,
   Check,
   CheckCircle2,
-  Clock,
+  ChevronRight,
   Copy,
   Edit3,
   Flame,
   Layers,
   Loader2,
-  Package,
   Plus,
   Search,
   ShoppingCart,
@@ -69,9 +68,8 @@ export default function ReorderWatchTab() {
   const [rolDrafts, setRolDrafts] = useState<Record<string, string>>({});
   const [savingSpecKey, setSavingSpecKey] = useState<string | null>(null);
   const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
-  const [expandedItemsSpec, setExpandedItemsSpec] = useState<Record<string, boolean>>({});
-  const [expandedReservedSpec, setExpandedReservedSpec] = useState<Record<string, boolean>>({});
-  const [expandedRelatedSpec, setExpandedRelatedSpec] = useState<Record<string, boolean>>({});
+  const [selectedDetailSpecKey, setSelectedDetailSpecKey] = useState<string | null>(null);
+  const [selectedReserveSpecKey, setSelectedReserveSpecKey] = useState<string | null>(null);
   const [showStockOnlySpecs, setShowStockOnlySpecs] = useState(false);
 
   // Modal: Add Custom / Any Spec ROL
@@ -183,6 +181,22 @@ export default function ReorderWatchTab() {
 
   // If no ROL rules are configured yet on initial load, hint user cleanly
   const hasConfiguredRules = analysis.summary.configuredCount > 0;
+
+  const selectedDetailRow = useMemo(
+    () =>
+      selectedDetailSpecKey
+        ? analysis.rows.find((r) => r.specKey === selectedDetailSpecKey) || null
+        : null,
+    [analysis.rows, selectedDetailSpecKey]
+  );
+
+  const selectedReserveRow = useMemo(
+    () =>
+      selectedReserveSpecKey
+        ? analysis.rows.find((r) => r.specKey === selectedReserveSpecKey) || null
+        : null,
+    [analysis.rows, selectedReserveSpecKey]
+  );
 
   // Filtered Watchlist rows
   const watchlistRows = useMemo(() => {
@@ -441,162 +455,39 @@ export default function ReorderWatchTab() {
     setAnalysisDays(d);
   };
 
-  const renderStockBreakdown = (row: SpecAnalysisRow, showProjected: boolean) => {
-    const isResExpanded = !!expandedReservedSpec[row.specKey];
-    const shownJobs = isResExpanded ? row.reservedByJobs : row.reservedByJobs.slice(0, 2);
-
+  const renderReservePill = (row: SpecAnalysisRow, showJcCount: boolean) => {
+    if (row.reservedStock <= 0 && row.reservedByJobs.length === 0 && row.reservedReels.length === 0) {
+      return <span>Res: 0</span>;
+    }
     return (
-      <div className="space-y-1 text-right">
-        <div>
-          <span className="font-black text-sm text-emerald-700 dark:text-emerald-400">
-            Free: {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
-          </span>
-        </div>
-        <div className="text-[10px] text-muted-foreground flex items-center justify-end gap-2">
-          <span>
-            Phys: <b className="text-foreground">{Math.round(row.physicalStock).toLocaleString('en-IN')}</b>
-          </span>
-          <span>•</span>
-          <span>
-            Res:{' '}
-            <b className={row.reservedStock > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-foreground'}>
-              {Math.round(row.reservedStock).toLocaleString('en-IN')}
-            </b>
-          </span>
-        </div>
-
-        {(row.reservedByJobs.length > 0 || row.reservedStock > 0) && (
-          <div className="mt-1 p-1.5 rounded-md bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-left space-y-1 max-w-[235px] ml-auto">
-            {row.reservedByJobs.length > 0 ? (
-              <>
-                {shownJobs.map((jc) => (
-                  <div
-                    key={jc.jobCardId}
-                    className="text-[10px] leading-tight flex items-start justify-between gap-1.5"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
-                        🔒 JC #{jc.jobCardNo}
-                      </span>
-                      <div className="text-[10px] text-muted-foreground truncate max-w-[145px]" title={jc.productName}>
-                        {jc.productName}
-                      </div>
-                    </div>
-                    <span className="font-black text-amber-800 dark:text-amber-300 shrink-0">
-                      {Math.round(jc.reservedQty).toLocaleString('en-IN')} {row.unit}
-                    </span>
-                  </div>
-                ))}
-                {row.reservedByJobs.length > 2 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedReservedSpec((prev) => ({
-                        ...prev,
-                        [row.specKey]: !prev[row.specKey],
-                      }))
-                    }
-                    className="text-[10px] font-bold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
-                  >
-                    {isResExpanded
-                      ? 'Show less JCs'
-                      : `+${row.reservedByJobs.length - 2} more reserved JCs`}
-                  </button>
-                )}
-              </>
-            ) : (
-              <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
-                🔒 Reserved: {Math.round(row.reservedStock).toLocaleString('en-IN')} {row.unit} (Unlinked)
-              </div>
-            )}
-          </div>
-        )}
-
-        {showProjected && (
-          <div className="text-[10px] text-muted-foreground pt-0.5">
-            Proj:{' '}
-            <b className={row.projectedBalance < 0 ? 'text-red-600' : 'text-foreground'}>
-              {Math.round(row.projectedBalance).toLocaleString('en-IN')} {row.unit}
-            </b>
-          </div>
-        )}
-
-        {row.relatedSameSizeSpecs.length > 0 && (
-          <div className="mt-1.5 pt-1.5 border-t border-border/60 text-left space-y-1 max-w-[235px] ml-auto">
-            <div className="text-[9px] font-black uppercase tracking-wide text-slate-600 dark:text-slate-400">
-              Other BF/GSM in {row.reelSize}&quot; {row.paperType}:
-            </div>
-            {(expandedRelatedSpec[row.specKey]
-              ? row.relatedSameSizeSpecs
-              : row.relatedSameSizeSpecs.slice(0, 2)
-            ).map((rel) => (
-              <div
-                key={rel.specKey}
-                className="p-1.5 rounded bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 text-[10px] space-y-0.5"
-              >
-                <div className="flex items-center justify-between gap-1.5 font-bold text-foreground">
-                  <span>
-                    {rel.bf !== '-' ? `${rel.bf} BF` : ''} • {rel.gsm} GSM
-                  </span>
-                  <span className="text-emerald-700 dark:text-emerald-400">
-                    Free: {Math.round(rel.freeStock)} {rel.unit}
-                  </span>
-                </div>
-                {rel.reservedStock > 0 && (
-                  <div className="text-amber-800 dark:text-amber-300 font-semibold">
-                    {rel.reservedByJobs.length > 0 ? (
-                      rel.reservedByJobs.map((jc) => (
-                        <div key={jc.jobCardId} className="flex items-center justify-between gap-1">
-                          <span className="truncate max-w-[145px]" title={`${jc.jobCardNo} - ${jc.productName}`}>
-                            🔒 JC #{jc.jobCardNo} ({jc.productName})
-                          </span>
-                          <span className="font-black shrink-0">
-                            {Math.round(jc.reservedQty)} {rel.unit}
-                          </span>
-                        </div>
-                      ))
-                    ) : (
-                      <span>🔒 Res: {Math.round(rel.reservedStock)} {rel.unit}</span>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-            {row.relatedSameSizeSpecs.length > 2 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setExpandedRelatedSpec((prev) => ({
-                    ...prev,
-                    [row.specKey]: !prev[row.specKey],
-                  }))
-                }
-                className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
-              >
-                {expandedRelatedSpec[row.specKey]
-                  ? 'Show less specs'
-                  : `+${row.relatedSameSizeSpecs.length - 2} more BF/GSM`}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelectedReserveSpecKey(row.specKey);
+        }}
+        title="Click to see which Reels & Job Cards hold this reserve"
+        className="inline-flex items-center gap-0.5 px-1 py-0 rounded bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-900/70 text-amber-800 dark:text-amber-300 font-bold border border-amber-300/80 dark:border-amber-700 cursor-pointer underline decoration-dotted"
+      >
+        🔒 Res: {Math.round(row.reservedStock).toLocaleString('en-IN')}
+        {showJcCount && row.reservedByJobs.length > 0 && ` (${row.reservedByJobs.length} JC)`}
+      </button>
     );
   };
 
   const isLoading = loadingReels || loadingPOs || loadingProducts || loadingFG || loadingJCs || loadingConfig;
 
   return (
-    <div className="p-4 space-y-4">
+    <div className="p-3 space-y-3">
       {/* Top KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-background border border-border rounded-xl p-3.5 shadow-2xs">
-          <div className="flex items-center justify-between text-xs font-bold text-muted-foreground uppercase">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="bg-background border border-border rounded-xl p-2.5 shadow-2xs">
+          <div className="flex items-center justify-between text-[11px] font-bold text-muted-foreground uppercase">
             <span>Configured Specs (ROL)</span>
-            <Layers className="w-4 h-4 text-blue-600" />
+            <Layers className="w-3.5 h-3.5 text-blue-600" />
           </div>
-          <p className="text-2xl font-black text-foreground mt-1">{analysis.summary.configuredCount}</p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">High-runner & custom sizes watched</p>
+          <p className="text-xl font-black text-foreground mt-0.5">{analysis.summary.configuredCount}</p>
+          <p className="text-[10px] text-muted-foreground">High-runner & custom sizes watched</p>
         </div>
 
         <div
@@ -605,7 +496,7 @@ export default function ReorderWatchTab() {
             setWatchFilter('ALERTS');
           }}
           className={cn(
-            'border rounded-xl p-3.5 shadow-2xs cursor-pointer transition-all',
+            'border rounded-xl p-2.5 shadow-2xs cursor-pointer transition-all',
             analysis.summary.totalAlertCount > 0
               ? 'bg-red-50/70 dark:bg-red-950/20 border-red-300 dark:border-red-800 hover:border-red-500'
               : 'bg-background border-border'
@@ -872,21 +763,20 @@ export default function ReorderWatchTab() {
             <table className="w-full text-left text-xs">
               <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider border-b border-border">
                 <tr>
-                  <th className="px-3 py-2.5">Paper Spec</th>
-                  <th className="px-3 py-2.5 text-right">Free Reel Stock</th>
-                  <th className="px-3 py-2.5">Open POs & FG Netting</th>
-                  <th className="px-3 py-2.5 text-right">Open PO Need</th>
-                  <th className="px-3 py-2.5 text-right">Projected Bal</th>
-                  <th className="px-3 py-2.5 text-right">Set ROL</th>
-                  <th className="px-3 py-2.5">Status & Mill Orders</th>
-                  <th className="px-3 py-2.5 text-right">Suggested Order</th>
-                  <th className="px-3 py-2.5 text-center">Actions</th>
+                  <th className="px-2.5 py-2">Paper Spec (Click row for details)</th>
+                  <th className="px-2.5 py-2 text-right">Free Weight</th>
+                  <th className="px-2.5 py-2 text-right">Open PO Need</th>
+                  <th className="px-2.5 py-2 text-right">Projected Bal</th>
+                  <th className="px-2.5 py-2 text-right">Set ROL</th>
+                  <th className="px-2.5 py-2">Status &amp; Mill Orders</th>
+                  <th className="px-2.5 py-2 text-right">Suggested Order</th>
+                  <th className="px-2.5 py-2 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {watchlistRows.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-muted-foreground">
+                    <td colSpan={8} className="py-10 text-center text-muted-foreground">
                       No matching configured specs found for this filter.
                     </td>
                   </tr>
@@ -897,87 +787,56 @@ export default function ReorderWatchTab() {
                       rolDrafts[row.specKey] !== undefined &&
                       Number(rolDrafts[row.specKey]) !== row.reorderLevel;
                     const activeItems = row.items.filter((it) => it.openPoQty > 0 || it.freeFgQty > 0);
-                    const isExpanded = !!expandedItemsSpec[row.specKey];
-                    const shownItems = isExpanded ? activeItems : activeItems.slice(0, 2);
 
                     return (
                       <tr
                         key={row.specKey}
+                        onClick={() => setSelectedDetailSpecKey(row.specKey)}
                         className={cn(
-                          'hover:bg-muted/30 transition-colors align-top',
+                          'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer group',
                           row.status === 'CRITICAL' && 'bg-red-500/[0.04]',
                           row.status === 'REORDER' && 'bg-amber-500/[0.05]',
                           row.status === 'ORDERED' && 'bg-blue-500/[0.03]'
                         )}
                       >
-                        <td className="px-3 py-3 font-bold text-foreground whitespace-nowrap">
-                          <div>{row.label}</div>
-                          <div className="text-[10px] font-normal text-muted-foreground mt-0.5">
-                            {row.reelCount} reel(s) • Reserved: {Math.round(row.reservedStock)} {row.unit}
+                        <td className="px-2.5 py-1.5 whitespace-nowrap">
+                          <div className="font-bold text-foreground flex items-center gap-1">
+                            <span>{row.label}</span>
+                            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-indigo-600 transition-colors" />
                           </div>
-                          {row.alternatePlusOneStock > 0 && (
-                            <div className="text-[10px] font-semibold text-orange-600 mt-0.5">
-                              +1&quot; Alt Stock: {Math.round(row.alternatePlusOneStock).toLocaleString('en-IN')} {row.unit}
-                            </div>
-                          )}
+                          <div className="text-[10px] leading-tight text-muted-foreground">
+                            {row.reelCount} reel(s) • {activeItems.length} item(s)
+                            {row.alternatePlusOneStock > 0 && (
+                              <span className="text-orange-600 font-semibold">
+                                {' '}• +1&quot;: {Math.round(row.alternatePlusOneStock).toLocaleString('en-IN')}
+                              </span>
+                            )}
+                          </div>
                         </td>
 
-                        <td className="px-3 py-3 whitespace-nowrap">
-                          {renderStockBreakdown(row, false)}
+                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                          <div className="font-black text-emerald-700 dark:text-emerald-400">
+                            {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
+                          </div>
+                          <div className="text-[10px] leading-tight text-muted-foreground flex items-center justify-end gap-1">
+                            <span>Phys: {Math.round(row.physicalStock).toLocaleString('en-IN')} •</span>
+                            {renderReservePill(row, true)}
+                          </div>
                         </td>
 
-                        <td className="px-3 py-3 min-w-[230px]">
-                          {activeItems.length === 0 ? (
-                            <span className="text-muted-foreground italic">No open POs</span>
-                          ) : (
-                            <div className="space-y-1">
-                              {shownItems.map((it, idx) => (
-                                <div key={idx} className="text-[11px] leading-tight">
-                                  <span className="font-bold text-foreground">{it.productName}</span>
-                                  {it.customerName && (
-                                    <span className="text-muted-foreground"> ({it.customerName})</span>
-                                  )}
-                                  <div className="text-[10px] text-muted-foreground">
-                                    PO: <strong>{it.openPoQty.toLocaleString('en-IN')}</strong>
-                                    {' − '}FG: <strong className="text-blue-600">{it.freeFgQty.toLocaleString('en-IN')}</strong>
-                                    {' = '}Net: <strong>{it.netToMakeQty.toLocaleString('en-IN')}</strong>
-                                    {it.paperNeedQty > 0 && (
-                                      <span> ({Math.round(it.paperNeedQty).toLocaleString('en-IN')} {row.unit})</span>
-                                    )}
-                                  </div>
-                                </div>
-                              ))}
-                              {activeItems.length > 2 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedItemsSpec((prev) => ({
-                                      ...prev,
-                                      [row.specKey]: !prev[row.specKey],
-                                    }))
-                                  }
-                                  className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
-                                >
-                                  {isExpanded ? 'Show less' : `+${activeItems.length - 2} more items`}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <span className="font-bold text-foreground">
+                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                          <div className="font-bold text-foreground">
                             {Math.round(row.openPoNetNeed).toLocaleString('en-IN')} {row.unit}
-                          </span>
-                          <div className="text-[10px] text-muted-foreground">
-                            {row.openPoCount} PO line{row.openPoCount === 1 ? '' : 's'}
+                          </div>
+                          <div className="text-[10px] leading-tight text-muted-foreground">
+                            {row.openPoCount} PO{row.openPoCount === 1 ? '' : 's'} • FG: {row.totalItemFreeFgBoxes.toLocaleString('en-IN')}
                           </div>
                         </td>
 
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <span
+                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                          <div
                             className={cn(
-                              'font-black text-sm',
+                              'font-black',
                               row.projectedBalance < 0
                                 ? 'text-red-600'
                                 : row.projectedBalance <= row.reorderLevel
@@ -986,15 +845,22 @@ export default function ReorderWatchTab() {
                             )}
                           >
                             {Math.round(row.projectedBalance).toLocaleString('en-IN')} {row.unit}
-                          </span>
-                          {row.orderedInTransitQty > 0 && (
-                            <div className="text-[10px] font-semibold text-blue-600">
-                              With Order: {Math.round(row.projectedBalanceWithOrders).toLocaleString('en-IN')} {row.unit}
-                            </div>
-                          )}
+                          </div>
+                          <div className="text-[10px] leading-tight text-muted-foreground">
+                            {row.orderedInTransitQty > 0 ? (
+                              <span className="text-blue-600 font-semibold">
+                                +Ord: {Math.round(row.projectedBalanceWithOrders).toLocaleString('en-IN')} {row.unit}
+                              </span>
+                            ) : (
+                              <span>ROL: {row.reorderLevel.toLocaleString('en-IN')} {row.unit}</span>
+                            )}
+                          </div>
                         </td>
 
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
+                        <td
+                          className="px-2.5 py-1.5 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <div className="inline-flex items-center gap-1">
                             <input
                               type="number"
@@ -1006,117 +872,115 @@ export default function ReorderWatchTab() {
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') handleSaveInlineRol(row, draftVal);
                               }}
-                              className="w-20 px-2 py-1 text-xs font-bold text-right rounded border border-input bg-background"
+                              className="w-20 px-2 py-0.5 text-xs font-bold text-right rounded border border-input bg-background"
                             />
                             {isDirty && (
                               <button
                                 type="button"
                                 disabled={savingSpecKey === row.specKey}
                                 onClick={() => handleSaveInlineRol(row, draftVal)}
-                                className="px-2 py-1 text-[10px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                                className="px-2 py-0.5 text-[10px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
                               >
                                 {savingSpecKey === row.specKey ? '...' : 'Save'}
                               </button>
                             )}
                           </div>
-                          <div className="text-[10px] text-muted-foreground mt-0.5">{row.unit}</div>
+                          <div className="text-[10px] leading-tight text-muted-foreground">{row.unit}</div>
                         </td>
 
-                        <td className="px-3 py-3 min-w-[175px]">
-                          <div className="space-y-1.5">
+                        <td
+                          className="px-2.5 py-1.5 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center gap-1.5">
                             {row.status === 'CRITICAL' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white">
-                                🔴 CRITICAL SHORT
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white">
+                                🔴 CRITICAL
                               </span>
                             )}
                             {row.status === 'REORDER' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">
-                                🟡 REORDER DUE
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">
+                                🟡 REORDER
                               </span>
                             )}
                             {row.status === 'ORDERED' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white">
-                                🔵 PAPER ORDERED
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white">
+                                🔵 ORDERED
                               </span>
                             )}
                             {row.status === 'SAFE' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
                                 🟢 SAFE
                               </span>
                             )}
-
-                            {row.activeMillOrders.map((ord) => (
-                              <div
-                                key={ord.id}
-                                className="p-1.5 rounded border border-blue-200 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-800 text-[10px] space-y-1"
-                              >
-                                <div className="font-bold text-blue-900 dark:text-blue-200 flex items-center justify-between gap-1">
-                                  <span>
-                                    {ord.orderedQty.toLocaleString('en-IN')} {ord.unit} • {ord.millName}
-                                  </span>
-                                  {ord.expectedDate && ord.expectedDate < formatDateYmd(new Date()) && (
-                                    <span className="text-red-600 font-black">OVERDUE</span>
-                                  )}
-                                </div>
-                                <div className="text-muted-foreground flex items-center justify-between gap-1">
-                                  <span>Exp: {ord.expectedDate || '-'}</span>
-                                  <div className="flex gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleMillOrderAction(ord, 'RECEIVED')}
-                                      className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold hover:bg-emerald-700 cursor-pointer"
-                                    >
-                                      Recd
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleMillOrderAction(ord, 'CANCELLED')}
-                                      className="px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-bold hover:bg-red-200 cursor-pointer"
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
+                            {row.activeMillOrders.length > 0 && (
+                              <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300">
+                                {row.orderedInTransitQty.toLocaleString('en-IN')} {row.unit} ({row.activeMillOrders.length})
+                              </span>
+                            )}
                           </div>
+                          {row.activeMillOrders[0] ? (
+                            <div className="text-[10px] leading-tight text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                              <span>
+                                {row.activeMillOrders[0].millName} • Exp {row.activeMillOrders[0].expectedDate || '-'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleMillOrderAction(row.activeMillOrders[0], 'RECEIVED')}
+                                className="px-1.5 rounded bg-emerald-600 text-white font-bold hover:bg-emerald-700 cursor-pointer"
+                              >
+                                Recd
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleMillOrderAction(row.activeMillOrders[0], 'CANCELLED')}
+                                className="px-1.5 rounded bg-red-100 text-red-700 font-bold hover:bg-red-200 cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="text-[10px] leading-tight text-muted-foreground">No pending mill order</div>
+                          )}
                         </td>
 
-                        <td className="px-3 py-3 text-right whitespace-nowrap">
+                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
                           {row.netSuggestedOrderQty > 0 ? (
-                            <div>
-                              <span className="font-black text-sm text-indigo-700 dark:text-indigo-400">
+                            <>
+                              <div className="font-black text-indigo-700 dark:text-indigo-400">
                                 {row.netSuggestedOrderQty.toLocaleString('en-IN')} {row.unit}
-                              </span>
-                              <div className="text-[10px] text-muted-foreground leading-tight mt-0.5">
-                                {row.shortageQty > 0
-                                  ? `Short ${Math.round(row.shortageQty)} + ROL ${row.reorderLevel} + Buf ${row.autoBufferQty}`
-                                  : `To ROL ${Math.round(row.deficitToRolQty)} + Buf ${row.autoBufferQty}`}
-                                {row.orderedInTransitQty > 0 && ` − Ord ${row.orderedInTransitQty}`}
                               </div>
-                            </div>
+                              <div className="text-[10px] leading-tight text-muted-foreground">
+                                {row.shortageQty > 0
+                                  ? `Short ${Math.round(row.shortageQty)} + ROL ${row.reorderLevel}`
+                                  : `To ROL ${Math.round(row.deficitToRolQty)} + Buf ${row.autoBufferQty}`}
+                              </div>
+                            </>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
                         </td>
 
-                        <td className="px-3 py-3 text-center whitespace-nowrap">
-                          <div className="flex flex-col items-center gap-1.5">
+                        <td
+                          className="px-2.5 py-1.5 text-center whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleOpenOrderModal(row)}
-                              className="px-2.5 py-1 text-[11px] font-bold rounded-md bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 cursor-pointer shadow-2xs"
+                              className="px-2 py-1 text-[10px] font-bold rounded bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 cursor-pointer"
                             >
                               <ShoppingCart className="w-3 h-3" />
-                              Mark Ordered
+                              Order
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDeleteRol(row)}
-                              className="text-[10px] text-red-600 hover:underline flex items-center gap-0.5 cursor-pointer"
+                              title="Remove ROL"
+                              className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
                             >
-                              <Trash2 className="w-3 h-3" />
-                              Remove
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
@@ -1129,31 +993,30 @@ export default function ReorderWatchTab() {
           </div>
         )
       ) : (
-        /* HIGH-RUNNER CONSUMPTION ANALYZER */
+        /* HIGH-RUNNER CONSUMPTION ANALYZER (Compact Single-Row + Clickable Detail Modal) */
         <div className="border border-border rounded-xl overflow-x-auto bg-background">
           <table className="w-full text-left text-xs">
             <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider border-b border-border">
               <tr>
-                <th className="px-3 py-2.5 text-center w-10">#</th>
-                <th className="px-3 py-2.5">Paper Spec</th>
-                <th className="px-3 py-2.5 text-right">Consumed ({analysisDays}d)</th>
-                <th className="px-3 py-2.5">Items Using This Spec (Consumed / Open PO / FG)</th>
-                <th className="px-3 py-2.5 text-right">Open PO Need</th>
-                <th className="px-3 py-2.5 text-right">Free Reel Stock</th>
-                <th className="px-3 py-2.5 text-right">Set Manual ROL</th>
+                <th className="px-2.5 py-2 text-center w-9">#</th>
+                <th className="px-2.5 py-2">Paper Specs (Click row for details)</th>
+                <th className="px-2.5 py-2 text-right">Consumed Weight ({analysisDays}d)</th>
+                <th className="px-2.5 py-2 text-right">Direct / Manual Outward ({analysisDays}d)</th>
+                <th className="px-2.5 py-2 text-right">Free Weight</th>
+                <th className="px-2.5 py-2 text-right">Set Manual ROL</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {loadingOutward ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-muted-foreground">
+                  <td colSpan={6} className="py-12 text-center text-muted-foreground">
                     <Loader2 className="w-4 h-4 animate-spin inline mr-2" />
                     Loading {analysisDays}-day consumption data...
                   </td>
                 </tr>
               ) : analyzerRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-muted-foreground">
+                  <td colSpan={6} className="py-12 text-center text-muted-foreground">
                     No paper consumption or open PO demand found for the selected {analysisDays}-day filter.
                   </td>
                 </tr>
@@ -1162,111 +1025,87 @@ export default function ReorderWatchTab() {
                   const draftVal =
                     rolDrafts[row.specKey] ??
                     (row.reorderLevel > 0 ? String(row.reorderLevel) : '');
-                  const isExpanded = !!expandedItemsSpec[row.specKey];
-                  const shownItems = isExpanded ? row.items : row.items.slice(0, 3);
+                  const linkedItemCount = row.items.filter(
+                    (it) => it.productName !== 'Direct / Manual Outward'
+                  ).length;
 
                   return (
                     <tr
                       key={row.specKey}
+                      onClick={() => setSelectedDetailSpecKey(row.specKey)}
                       className={cn(
-                        'hover:bg-muted/30 transition-colors align-top',
+                        'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer group',
                         row.reorderLevel > 0 && 'bg-blue-500/[0.02]'
                       )}
                     >
-                      <td className="px-3 py-3 text-center font-bold text-muted-foreground">
+                      <td className="px-2.5 py-1.5 text-center font-bold text-muted-foreground">
                         {idx + 1}
                       </td>
 
-                      <td className="px-3 py-3 whitespace-nowrap">
+                      <td className="px-2.5 py-1.5 whitespace-nowrap">
                         <div className="font-bold text-foreground flex items-center gap-1.5">
                           {idx < 5 && row.consumedLastNDays > 0 && (
-                            <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-orange-100 text-orange-800 border border-orange-300">
+                            <span className="px-1.5 py-0 text-[9px] font-black rounded bg-orange-100 text-orange-800 border border-orange-300">
                               HOT
                             </span>
                           )}
                           <span>{row.label}</span>
+                          <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-indigo-600 transition-colors" />
                         </div>
-                        <div className="text-[10px] text-muted-foreground mt-0.5">
-                          {row.txCountLastNDays} outward entries in {analysisDays}d
+                        <div className="text-[10px] leading-tight text-muted-foreground">
+                          {row.txCountLastNDays} outward • {linkedItemCount} items • PO Need:{' '}
+                          <b className="text-foreground">{Math.round(row.openPoNetNeed).toLocaleString('en-IN')} {row.unit}</b>
                         </div>
                       </td>
 
-                      <td className="px-3 py-3 text-right whitespace-nowrap">
-                        <span className="font-black text-sm text-indigo-700 dark:text-indigo-400">
+                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                        <div className="font-black text-indigo-700 dark:text-indigo-400">
                           {Math.round(row.consumedLastNDays).toLocaleString('en-IN')} {row.unit}
-                        </span>
-                        <div className="text-[10px] text-muted-foreground mt-0.5">
-                          Avg: <strong>{row.dailyAvgConsumption}</strong> {row.unit}/day
                         </div>
-                        {row.tenDayAvgSuggestion > 0 && (
-                          <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-                            10d Ref: {row.tenDayAvgSuggestion.toLocaleString('en-IN')} {row.unit}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-3 min-w-[270px]">
-                        {row.items.length === 0 ? (
-                          <span className="text-muted-foreground italic">No linked items</span>
-                        ) : (
-                          <div className="space-y-1">
-                            {shownItems.map((it, i) => (
-                              <div
-                                key={i}
-                                className="px-2 py-1 rounded bg-secondary/40 border border-border/60 text-[11px]"
-                              >
-                                <div className="font-bold text-foreground flex items-center justify-between gap-2">
-                                  <span className="truncate max-w-[200px]" title={it.productName}>
-                                    {it.productName}
-                                  </span>
-                                  {it.consumedQty > 0 && (
-                                    <span className="text-indigo-700 dark:text-indigo-400 font-black shrink-0">
-                                      Used: {Math.round(it.consumedQty).toLocaleString('en-IN')} {row.unit}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-muted-foreground flex flex-wrap gap-x-2">
-                                  {it.customerName && <span>{it.customerName}</span>}
-                                  <span>PO: <strong>{it.openPoQty.toLocaleString('en-IN')}</strong></span>
-                                  <span>FG: <strong className="text-blue-600">{it.freeFgQty.toLocaleString('en-IN')}</strong></span>
-                                  {it.netToMakeQty > 0 && (
-                                    <span>Net: <strong>{it.netToMakeQty.toLocaleString('en-IN')}</strong></span>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                            {row.items.length > 3 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedItemsSpec((prev) => ({
-                                    ...prev,
-                                    [row.specKey]: !prev[row.specKey],
-                                  }))
-                                }
-                                className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
-                              >
-                                {isExpanded ? 'Show fewer items' : `+${row.items.length - 3} more items`}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-3 text-right whitespace-nowrap">
-                        <span className="font-bold text-foreground">
-                          {Math.round(row.openPoNetNeed).toLocaleString('en-IN')} {row.unit}
-                        </span>
-                        <div className="text-[10px] text-muted-foreground">
-                          {row.openPoCount} Open POs • FG: {row.totalItemFreeFgBoxes.toLocaleString('en-IN')}
+                        <div className="text-[10px] leading-tight text-muted-foreground">
+                          JC: {Math.round(row.jobConsumedLastNDays).toLocaleString('en-IN')} • Avg: {row.dailyAvgConsumption}/d
+                          {row.tenDayAvgSuggestion > 0 && ` • 10d: ${row.tenDayAvgSuggestion.toLocaleString('en-IN')}`}
                         </div>
                       </td>
 
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {renderStockBreakdown(row, true)}
+                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                        <div
+                          className={cn(
+                            'font-bold',
+                            row.directOutwardLastNDays > 0
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-muted-foreground'
+                          )}
+                        >
+                          {row.directOutwardLastNDays > 0
+                            ? `${Math.round(row.directOutwardLastNDays).toLocaleString('en-IN')} ${row.unit}`
+                            : '—'}
+                        </div>
+                        <div className="text-[10px] leading-tight text-muted-foreground">
+                          {row.directOutwardCountLastNDays > 0
+                            ? `${row.directOutwardCountLastNDays} manual entr${row.directOutwardCountLastNDays === 1 ? 'y' : 'ies'}`
+                            : 'No manual outward'}
+                        </div>
                       </td>
 
-                      <td className="px-3 py-3 text-right whitespace-nowrap">
+                      <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                        <div className="font-black text-emerald-700 dark:text-emerald-400">
+                          {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
+                        </div>
+                        <div className="text-[10px] leading-tight text-muted-foreground flex items-center justify-end gap-1">
+                          <span>Phys: {Math.round(row.physicalStock).toLocaleString('en-IN')} •</span>
+                          {renderReservePill(row, true)}
+                          <span>• Proj:</span>
+                          <span className={row.projectedBalance < 0 ? 'text-red-600 font-bold' : ''}>
+                            {Math.round(row.projectedBalance).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td
+                        className="px-2.5 py-1.5 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <div className="flex items-center justify-end gap-1.5">
                           <input
                             type="number"
@@ -1279,23 +1118,23 @@ export default function ReorderWatchTab() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') handleSaveInlineRol(row, draftVal);
                             }}
-                            className="w-24 px-2 py-1 text-xs font-bold text-right rounded border border-input bg-background"
+                            className="w-20 px-2 py-0.5 text-xs font-bold text-right rounded border border-input bg-background"
                           />
                           <button
                             type="button"
                             disabled={savingSpecKey === row.specKey}
                             onClick={() => handleSaveInlineRol(row, draftVal)}
-                            className="px-2.5 py-1 text-[11px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                            className="px-2 py-0.5 text-[11px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
                           >
                             {savingSpecKey === row.specKey ? '...' : row.reorderLevel > 0 ? 'Update' : 'Set ROL'}
                           </button>
                         </div>
-                        {row.reorderLevel > 0 ? (
-                          <div className="text-[10px] font-bold text-emerald-700 mt-1">
-                            Active ROL: {row.reorderLevel.toLocaleString('en-IN')} {row.unit}
-                          </div>
-                        ) : (
-                          row.tenDayAvgSuggestion > 0 && (
+                        <div className="text-[10px] leading-tight mt-0.5">
+                          {row.reorderLevel > 0 ? (
+                            <span className="font-bold text-emerald-700">
+                              Active: {row.reorderLevel.toLocaleString('en-IN')} {row.unit}
+                            </span>
+                          ) : row.tenDayAvgSuggestion > 0 ? (
                             <button
                               type="button"
                               onClick={() =>
@@ -1304,12 +1143,14 @@ export default function ReorderWatchTab() {
                                   [row.specKey]: String(row.tenDayAvgSuggestion),
                                 }))
                               }
-                              className="text-[10px] text-indigo-600 hover:underline mt-1 cursor-pointer"
+                              className="text-indigo-600 hover:underline cursor-pointer"
                             >
                               Use 10d avg ({row.tenDayAvgSuggestion})
                             </button>
-                          )
-                        )}
+                          ) : (
+                            <span className="text-muted-foreground">Not set</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1597,6 +1438,671 @@ export default function ReorderWatchTab() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Paper Spec Full Details (Opened on Row Click) */}
+      {selectedDetailRow && (
+        <div
+          className="fixed inset-0 z-[115] bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setSelectedDetailSpecKey(null)}
+        >
+          <div
+            className="bg-card w-full max-w-4xl max-h-[90vh] rounded-2xl border border-border shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-5 py-3.5 border-b border-border bg-indigo-50/70 dark:bg-indigo-950/30 flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base font-black text-foreground">{selectedDetailRow.label}</h3>
+                  {selectedDetailRow.status === 'CRITICAL' && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white">
+                      🔴 CRITICAL SHORT
+                    </span>
+                  )}
+                  {selectedDetailRow.status === 'REORDER' && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">
+                      🟡 REORDER DUE
+                    </span>
+                  )}
+                  {selectedDetailRow.status === 'ORDERED' && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white">
+                      🔵 PAPER ORDERED
+                    </span>
+                  )}
+                  {selectedDetailRow.status === 'SAFE' && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      🟢 SAFE
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {selectedDetailRow.reelCount} reel(s) in stock • {selectedDetailRow.txCountLastNDays} outward entries in last {analysisDays} days
+                  {selectedDetailRow.alternatePlusOneStock > 0 && (
+                    <span className="text-orange-600 font-semibold">
+                      {' '}• +1&quot; Alt Stock: {Math.round(selectedDetailRow.alternatePlusOneStock).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                    </span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDetailSpecKey(null)}
+                className="p-1.5 rounded-full hover:bg-muted text-muted-foreground cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Top Metrics Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
+                  <div className="text-[10px] font-bold uppercase text-emerald-800 dark:text-emerald-300">Free Weight</div>
+                  <div className="text-base font-black text-emerald-700 dark:text-emerald-400 mt-0.5">
+                    {Math.round(selectedDetailRow.freeStock).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground flex items-center gap-1 flex-wrap mt-0.5">
+                    <span>Phys: {Math.round(selectedDetailRow.physicalStock).toLocaleString('en-IN')} •</span>
+                    {renderReservePill(selectedDetailRow, false)}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800">
+                  <div className="text-[10px] font-bold uppercase text-indigo-800 dark:text-indigo-300">
+                    Consumed ({analysisDays}d)
+                  </div>
+                  <div className="text-base font-black text-indigo-700 dark:text-indigo-400 mt-0.5">
+                    {Math.round(selectedDetailRow.consumedLastNDays).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    JC: {Math.round(selectedDetailRow.jobConsumedLastNDays).toLocaleString('en-IN')} • Avg: {selectedDetailRow.dailyAvgConsumption}/d
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800">
+                  <div className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300">
+                    Direct / Manual ({analysisDays}d)
+                  </div>
+                  <div className="text-base font-black text-amber-700 dark:text-amber-400 mt-0.5">
+                    {Math.round(selectedDetailRow.directOutwardLastNDays).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {selectedDetailRow.directOutwardCountLastNDays} manual entr{selectedDetailRow.directOutwardCountLastNDays === 1 ? 'y' : 'ies'}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-secondary/40 border border-border">
+                  <div className="text-[10px] font-bold uppercase text-muted-foreground">Open PO Net Need</div>
+                  <div className="text-base font-black text-foreground mt-0.5">
+                    {Math.round(selectedDetailRow.openPoNetNeed).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {selectedDetailRow.openPoCount} Open POs • FG: {selectedDetailRow.totalItemFreeFgBoxes.toLocaleString('en-IN')}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-secondary/40 border border-border">
+                  <div className="text-[10px] font-bold uppercase text-muted-foreground">Projected Bal</div>
+                  <div
+                    className={cn(
+                      'text-base font-black mt-0.5',
+                      selectedDetailRow.projectedBalance < 0
+                        ? 'text-red-600'
+                        : selectedDetailRow.reorderLevel > 0 && selectedDetailRow.projectedBalance <= selectedDetailRow.reorderLevel
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
+                    )}
+                  >
+                    {Math.round(selectedDetailRow.projectedBalance).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {selectedDetailRow.orderedInTransitQty > 0
+                      ? `With Order: ${Math.round(selectedDetailRow.projectedBalanceWithOrders).toLocaleString('en-IN')}`
+                      : `10d Ref: ${selectedDetailRow.tenDayAvgSuggestion.toLocaleString('en-IN')} ${selectedDetailRow.unit}`}
+                  </div>
+                </div>
+              </div>
+
+              {/* Inline ROL + Mill Order Quick Action */}
+              <div className="p-3 rounded-xl bg-secondary/30 border border-border flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-bold text-foreground">Manual ROL ({selectedDetailRow.unit}):</span>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder={
+                      selectedDetailRow.tenDayAvgSuggestion > 0
+                        ? String(selectedDetailRow.tenDayAvgSuggestion)
+                        : 'ROL'
+                    }
+                    value={
+                      rolDrafts[selectedDetailRow.specKey] ??
+                      (selectedDetailRow.reorderLevel > 0 ? String(selectedDetailRow.reorderLevel) : '')
+                    }
+                    onChange={(e) =>
+                      setRolDrafts((prev) => ({
+                        ...prev,
+                        [selectedDetailRow.specKey]: e.target.value,
+                      }))
+                    }
+                    className="w-24 px-2.5 py-1 text-xs font-bold text-right rounded border border-input bg-background"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingSpecKey === selectedDetailRow.specKey}
+                    onClick={() => handleSaveInlineRol(selectedDetailRow)}
+                    className="px-3 py-1 text-xs font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                  >
+                    {savingSpecKey === selectedDetailRow.specKey
+                      ? 'Saving...'
+                      : selectedDetailRow.reorderLevel > 0
+                      ? 'Update ROL'
+                      : 'Set ROL'}
+                  </button>
+                  {selectedDetailRow.reorderLevel > 0 && (
+                    <span className="text-[11px] font-bold text-emerald-700">
+                      Active: {selectedDetailRow.reorderLevel.toLocaleString('en-IN')} {selectedDetailRow.unit}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenOrderModal(selectedDetailRow)}
+                  className="px-3 py-1.5 text-xs font-bold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  Mark Paper Ordered
+                  {selectedDetailRow.netSuggestedOrderQty > 0 &&
+                    ` (${selectedDetailRow.netSuggestedOrderQty.toLocaleString('en-IN')} ${selectedDetailRow.unit})`}
+                </button>
+              </div>
+
+              {/* Active Mill Orders */}
+              {selectedDetailRow.activeMillOrders.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-black uppercase text-blue-700 dark:text-blue-300">
+                    Active Mill Orders In-Transit ({selectedDetailRow.activeMillOrders.length})
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {selectedDetailRow.activeMillOrders.map((ord) => (
+                      <div
+                        key={ord.id}
+                        className="p-2.5 rounded-lg border border-blue-200 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-800 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-blue-900 dark:text-blue-200">
+                            {ord.orderedQty.toLocaleString('en-IN')} {ord.unit} • {ord.millName}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">
+                            Order: {ord.orderDate} • Exp: {ord.expectedDate || '-'}
+                            {ord.remarks ? ` • ${ord.remarks}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMillOrderAction(ord, 'RECEIVED')}
+                            className="px-2 py-1 rounded bg-emerald-600 text-white font-bold text-[10px] hover:bg-emerald-700 cursor-pointer"
+                          >
+                            Recd
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMillOrderAction(ord, 'CANCELLED')}
+                            className="px-2 py-1 rounded bg-red-100 text-red-700 font-bold text-[10px] hover:bg-red-200 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Items Using This Spec */}
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-black uppercase text-foreground">
+                  Items Using This Spec ({selectedDetailRow.items.length})
+                </h4>
+                {selectedDetailRow.items.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-secondary/30 text-muted-foreground italic">
+                    No linked items or outward entries in this window.
+                  </div>
+                ) : (
+                  <div className="border border-border rounded-xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-secondary/60 text-[10px] uppercase font-bold text-muted-foreground border-b border-border">
+                        <tr>
+                          <th className="px-3 py-2">Item / Source</th>
+                          <th className="px-3 py-2 text-right">Consumed ({analysisDays}d)</th>
+                          <th className="px-3 py-2 text-right">Open PO (Boxes)</th>
+                          <th className="px-3 py-2 text-right">Free FG</th>
+                          <th className="px-3 py-2 text-right">Net To Make</th>
+                          <th className="px-3 py-2 text-right">Paper Need</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {selectedDetailRow.items.map((it, idx) => (
+                          <tr
+                            key={idx}
+                            className={cn(
+                              it.productName === 'Direct / Manual Outward' &&
+                                'bg-amber-50/70 dark:bg-amber-950/20'
+                            )}
+                          >
+                            <td className="px-3 py-2">
+                              <div className="font-bold text-foreground">{it.productName}</div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {it.customerName || (it.productName === 'Direct / Manual Outward' ? 'Outward without Job Card' : '')}
+                                {it.poNumbers.length > 0 && ` • PO: ${it.poNumbers.join(', ')}`}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 text-right font-bold text-indigo-700 dark:text-indigo-400">
+                              {it.consumedQty > 0
+                                ? `${Math.round(it.consumedQty).toLocaleString('en-IN')} ${selectedDetailRow.unit}`
+                                : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-semibold">
+                              {it.openPoQty > 0 ? it.openPoQty.toLocaleString('en-IN') : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-semibold text-blue-600">
+                              {it.freeFgQty > 0 ? it.freeFgQty.toLocaleString('en-IN') : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-semibold">
+                              {it.netToMakeQty > 0 ? it.netToMakeQty.toLocaleString('en-IN') : '—'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-bold">
+                              {it.paperNeedQty > 0
+                                ? `${Math.round(it.paperNeedQty).toLocaleString('en-IN')} ${selectedDetailRow.unit}`
+                                : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Reserved by Active Job Cards + Other BF/GSM in Same Size */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-black uppercase text-amber-800 dark:text-amber-300">
+                      Reserved by Active Job Cards ({selectedDetailRow.reservedByJobs.length})
+                    </h4>
+                    {(selectedDetailRow.reservedStock > 0 || selectedDetailRow.reservedReels.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedReserveSpecKey(selectedDetailRow.specKey);
+                          setSelectedDetailSpecKey(null);
+                        }}
+                        className="text-[10px] font-bold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                      >
+                        View Reel-by-Reel Reserve →
+                      </button>
+                    )}
+                  </div>
+                  {selectedDetailRow.reservedByJobs.length > 0 ? (
+                    <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800 space-y-1.5">
+                      {selectedDetailRow.reservedByJobs.map((jc) => (
+                        <div
+                          key={jc.jobCardId}
+                          className="flex items-start justify-between gap-2 text-[11px] border-b border-amber-200/60 last:border-0 pb-1.5 last:pb-0"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
+                              🔒 JC #{jc.jobCardNo}
+                            </span>
+                            <span className="ml-1.5 text-[9px] font-bold px-1.5 py-0 rounded bg-amber-200/70 text-amber-900">
+                              {jc.status}
+                            </span>
+                            <div className="text-[10px] text-muted-foreground truncate">
+                              {jc.productName} {jc.customerName ? `(${jc.customerName})` : ''}
+                            </div>
+                            {jc.reels.length > 0 && (
+                              <div className="text-[10px] text-amber-900/80 dark:text-amber-200/80 mt-0.5 flex flex-wrap gap-1">
+                                {jc.reels.map((r, ri) => (
+                                  <span
+                                    key={ri}
+                                    className="px-1.5 py-0 rounded bg-white/80 dark:bg-amber-950/50 border border-amber-300/70 font-mono text-[9px]"
+                                  >
+                                    Reel #{r.reelNumber}: {r.reservedQty} {selectedDetailRow.unit}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-black text-amber-800 dark:text-amber-300 shrink-0">
+                            {Math.round(jc.reservedQty).toLocaleString('en-IN')} {selectedDetailRow.unit}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : selectedDetailRow.reservedStock > 0 ? (
+                    <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] font-semibold text-amber-800">
+                      🔒 Reserved: {Math.round(selectedDetailRow.reservedStock).toLocaleString('en-IN')} {selectedDetailRow.unit} (Unlinked)
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-secondary/30 border border-border text-[11px] text-muted-foreground italic">
+                      No active job card reservations on this spec.
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-black uppercase text-slate-700 dark:text-slate-300">
+                    Other BF/GSM in {selectedDetailRow.reelSize}&quot; {selectedDetailRow.paperType} ({selectedDetailRow.relatedSameSizeSpecs.length})
+                  </h4>
+                  {selectedDetailRow.relatedSameSizeSpecs.length > 0 ? (
+                    <div className="p-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      {selectedDetailRow.relatedSameSizeSpecs.map((rel) => (
+                        <div
+                          key={rel.specKey}
+                          className="p-2 rounded-lg bg-background border border-border/70 text-[11px] space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <span>
+                              {rel.bf !== '-' ? `${rel.bf} BF` : ''} • {rel.gsm} GSM
+                            </span>
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                              Free: {Math.round(rel.freeStock).toLocaleString('en-IN')} {rel.unit}
+                            </span>
+                          </div>
+                          {rel.reservedStock > 0 && (
+                            <div className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold">
+                              {rel.reservedByJobs.length > 0 ? (
+                                rel.reservedByJobs.map((jc) => (
+                                  <div key={jc.jobCardId} className="flex items-center justify-between gap-1">
+                                    <span>🔒 JC #{jc.jobCardNo} ({jc.productName})</span>
+                                    <span className="font-black">
+                                      {Math.round(jc.reservedQty)} {rel.unit}
+                                    </span>
+                                  </div>
+                                ))
+                              ) : (
+                                <span>🔒 Res: {Math.round(rel.reservedStock)} {rel.unit}</span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-secondary/30 border border-border text-[11px] text-muted-foreground italic">
+                      No other BF/GSM stock available in {selectedDetailRow.reelSize}&quot; {selectedDetailRow.paperType}.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Reserved Reels & Job Cards Breakdown (Opened on Clicking Res:) */}
+      {selectedReserveRow && (
+        <div
+          className="fixed inset-0 z-[125] bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setSelectedReserveSpecKey(null)}
+        >
+          <div
+            className="bg-card w-full max-w-3xl max-h-[88vh] rounded-2xl border border-border shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="px-5 py-3.5 border-b border-border bg-amber-50/80 dark:bg-amber-950/30 flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-base font-black text-foreground flex items-center gap-2">
+                  <span>🔒 Reserved Stock Breakdown — {selectedReserveRow.label}</span>
+                </h3>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Physical: <b>{Math.round(selectedReserveRow.physicalStock).toLocaleString('en-IN')} {selectedReserveRow.unit}</b>
+                  {' • '}Reserved:{' '}
+                  <b className="text-amber-700 dark:text-amber-300">
+                    {Math.round(selectedReserveRow.reservedStock).toLocaleString('en-IN')} {selectedReserveRow.unit}
+                  </b>
+                  {' • '}Free:{' '}
+                  <b className="text-emerald-700 dark:text-emerald-400">
+                    {Math.round(selectedReserveRow.freeStock).toLocaleString('en-IN')} {selectedReserveRow.unit}
+                  </b>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedReserveSpecKey(null)}
+                className="p-1.5 rounded-full hover:bg-muted text-muted-foreground cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
+              {/* 1. Job Card-wise Reserve Breakdown */}
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-black uppercase text-amber-800 dark:text-amber-300">
+                  Job Cards Holding Reserve ({selectedReserveRow.reservedByJobs.length})
+                </h4>
+                {selectedReserveRow.reservedByJobs.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-secondary/30 border border-border text-muted-foreground italic">
+                    No active Job Card (PENDING / IN_PROCESS) allocation found for this spec.
+                    {selectedReserveRow.reservedStock > 0 && ' Check the Reel-by-Reel table below for direct/unlinked reel flags.'}
+                  </div>
+                ) : (
+                  <div className="border border-amber-200 dark:border-amber-800 rounded-xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-amber-50/90 dark:bg-amber-950/40 text-[10px] uppercase font-bold text-amber-900 dark:text-amber-200 border-b border-amber-200 dark:border-amber-800">
+                        <tr>
+                          <th className="px-3 py-2">Job Card No.</th>
+                          <th className="px-3 py-2">Job / Item &amp; Customer</th>
+                          <th className="px-3 py-2">Allocated Reels &amp; Layer</th>
+                          <th className="px-3 py-2 text-right">Reserved Wt.</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {selectedReserveRow.reservedByJobs.map((jc) => (
+                          <tr key={jc.jobCardId} className="hover:bg-amber-50/30">
+                            <td className="px-3 py-2 whitespace-nowrap align-top">
+                              <div className="font-mono font-black text-amber-900 dark:text-amber-200">
+                                🔒 JC #{jc.jobCardNo}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground mt-0.5">
+                                <span className="px-1.5 py-0 rounded bg-amber-100 text-amber-900 font-bold text-[9px]">
+                                  {jc.status}
+                                </span>
+                                {jc.targetDate && <span className="ml-1">{jc.targetDate}</span>}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 align-top">
+                              <div className="font-bold text-foreground">{jc.productName}</div>
+                              {jc.customerName && (
+                                <div className="text-[10px] text-muted-foreground">{jc.customerName}</div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 align-top">
+                              <div className="flex flex-wrap gap-1">
+                                {jc.reels.map((r, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="px-1.5 py-0.5 rounded bg-secondary/70 border border-border text-[10px] font-mono"
+                                  >
+                                    <b>Reel #{r.reelNumber}</b>
+                                    {r.layerName ? ` (${r.layerName})` : ''}:{' '}
+                                    <b>{r.reservedQty.toLocaleString('en-IN')} {selectedReserveRow.unit}</b>
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 text-right font-black text-amber-800 dark:text-amber-300 whitespace-nowrap align-top">
+                              {Math.round(jc.reservedQty).toLocaleString('en-IN')} {selectedReserveRow.unit}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Reel-by-Reel Reserve Breakdown */}
+              <div className="space-y-1.5">
+                <h4 className="text-xs font-black uppercase text-foreground">
+                  Reserved Reels in Inventory ({selectedReserveRow.reservedReels.length})
+                </h4>
+                {selectedReserveRow.reservedReels.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-secondary/30 border border-border text-muted-foreground italic">
+                    No physical reels currently marked with active reserved weight on this spec.
+                  </div>
+                ) : (
+                  <div className="border border-border rounded-xl overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-secondary/60 text-[10px] uppercase font-bold text-muted-foreground border-b border-border">
+                        <tr>
+                          <th className="px-3 py-2">Reel No.</th>
+                          <th className="px-3 py-2 text-right">Balance</th>
+                          <th className="px-3 py-2 text-right">Reserved</th>
+                          <th className="px-3 py-2 text-right">Free</th>
+                          <th className="px-3 py-2">Reserved For (Job &amp; JC No.)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {selectedReserveRow.reservedReels.map((reel, idx) => {
+                          const linkedJcs = selectedReserveRow.reservedByJobs.filter((jc) =>
+                            jc.reels.some(
+                              (jr) =>
+                                (reel.reelId && jr.reelId === reel.reelId) ||
+                                jr.reelNumber === reel.reelNumber
+                            )
+                          );
+                          return (
+                            <tr key={reel.reelId || `${reel.reelNumber}-${idx}`} className="hover:bg-muted/30">
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <div className="font-mono font-bold text-foreground">#{reel.reelNumber}</div>
+                                {reel.supplierName && (
+                                  <div className="text-[10px] text-muted-foreground">{reel.supplierName}</div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-right font-semibold whitespace-nowrap">
+                                {Math.round(reel.currentBalance).toLocaleString('en-IN')} {selectedReserveRow.unit}
+                              </td>
+                              <td className="px-3 py-2 text-right font-black text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                                {Math.round(reel.activeReservedWeight).toLocaleString('en-IN')} {selectedReserveRow.unit}
+                              </td>
+                              <td className="px-3 py-2 text-right font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                                {Math.round(reel.freeWeight).toLocaleString('en-IN')} {selectedReserveRow.unit}
+                              </td>
+                              <td className="px-3 py-2">
+                                {linkedJcs.length > 0 ? (
+                                  <div className="space-y-0.5">
+                                    {linkedJcs.map((jc) => {
+                                      const reelWt = jc.reels
+                                        .filter(
+                                          (jr) =>
+                                            (reel.reelId && jr.reelId === reel.reelId) ||
+                                            jr.reelNumber === reel.reelNumber
+                                        )
+                                        .reduce((s, jr) => s + jr.reservedQty, 0);
+                                      return (
+                                        <div key={jc.jobCardId} className="text-[11px] leading-tight">
+                                          <span className="font-mono font-bold text-amber-900 dark:text-amber-200">
+                                            JC #{jc.jobCardNo}
+                                          </span>
+                                          {' — '}
+                                          <span className="font-semibold text-foreground">{jc.productName}</span>
+                                          {jc.customerName && (
+                                            <span className="text-muted-foreground"> ({jc.customerName})</span>
+                                          )}
+                                          <span className="text-amber-700 font-bold ml-1">
+                                            [{Math.round(reelWt)} {selectedReserveRow.unit}]
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ) : reel.reservedForJC ? (
+                                  <span className="font-mono font-bold text-amber-800 dark:text-amber-300">
+                                    JC Ref: {reel.reservedForJC}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground italic">Direct / Unlinked reservation</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Other BF/GSM in Same Size having Reserve */}
+              {selectedReserveRow.relatedSameSizeSpecs.some(
+                (rel) => rel.reservedStock > 0 || rel.reservedByJobs.length > 0
+              ) && (
+                <div className="space-y-1.5">
+                  <h4 className="text-xs font-black uppercase text-slate-700 dark:text-slate-300">
+                    Reserved in Other BF/GSM of {selectedReserveRow.reelSize}&quot; {selectedReserveRow.paperType}
+                  </h4>
+                  <div className="p-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                    {selectedReserveRow.relatedSameSizeSpecs
+                      .filter((rel) => rel.reservedStock > 0 || rel.reservedByJobs.length > 0)
+                      .map((rel) => (
+                        <div
+                          key={rel.specKey}
+                          onClick={() => setSelectedReserveSpecKey(rel.specKey)}
+                          className="p-2 rounded-lg bg-background border border-border/70 hover:border-amber-400 cursor-pointer flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            <div className="font-bold text-foreground">
+                              {rel.bf !== '-' ? `${rel.bf} BF` : ''} • {rel.gsm} GSM
+                            </div>
+                            <div className="text-[10px] text-amber-800 dark:text-amber-300">
+                              {rel.reservedByJobs.length > 0
+                                ? rel.reservedByJobs
+                                    .map((jc) => `JC #${jc.jobCardNo} (${jc.productName}: ${Math.round(jc.reservedQty)} ${rel.unit})`)
+                                    .join(' • ')
+                                : `Reserved: ${Math.round(rel.reservedStock)} ${rel.unit}`}
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-bold text-indigo-600 shrink-0">
+                            Inspect →
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3 border-t border-border bg-secondary/20 flex items-center justify-between gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedDetailSpecKey(selectedReserveRow.specKey);
+                  setSelectedReserveSpecKey(null);
+                }}
+                className="px-3 py-1.5 text-xs font-bold rounded-lg border border-indigo-300 text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+              >
+                Open Full Spec Details
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedReserveSpecKey(null)}
+                className="px-4 py-1.5 text-xs font-bold rounded-lg bg-slate-800 text-white hover:bg-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

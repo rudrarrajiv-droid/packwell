@@ -27,13 +27,33 @@ export interface SpecItemUsage {
   poNumbers: string[];
 }
 
+export interface SpecReservedReelEntry {
+  reelId?: string;
+  reelNumber: string;
+  layerName?: string;
+  reservedQty: number;
+  reelBalance?: number;
+}
+
 export interface SpecReservedJobDetail {
   jobCardId: string;
   jobCardNo: string;
   productName: string;
   customerName: string;
   status: string;
+  targetDate?: string | null;
   reservedQty: number;
+  reels: SpecReservedReelEntry[];
+}
+
+export interface SpecReservedReelStockItem {
+  reelId?: string;
+  reelNumber: string;
+  currentBalance: number;
+  activeReservedWeight: number;
+  freeWeight: number;
+  reservedForJC?: string | null;
+  supplierName?: string | null;
 }
 
 export interface RelatedSizeStockDetail {
@@ -64,6 +84,7 @@ export interface SpecAnalysisRow {
   reelCount: number;
   alternatePlusOneStock: number;
   reservedByJobs: SpecReservedJobDetail[];
+  reservedReels: SpecReservedReelStockItem[];
   relatedSameSizeSpecs: RelatedSizeStockDetail[];
 
   // Open PO & FG Netting
@@ -76,6 +97,9 @@ export interface SpecAnalysisRow {
   // N-day Historical Consumption
   analysisDays: number;
   consumedLastNDays: number;
+  jobConsumedLastNDays: number;
+  directOutwardLastNDays: number;
+  directOutwardCountLastNDays: number;
   dailyAvgConsumption: number;
   tenDayAvgSuggestion: number;
   txCountLastNDays: number;
@@ -208,6 +232,7 @@ export function computeReorderAnalysis({
     string,
     { physical: number; reserved: number; free: number; count: number }
   > = {};
+  const reservedReelsBySpec: Record<string, SpecReservedReelStockItem[]> = {};
   const reelsById: Record<string, any> = {};
   const reelsByNo: Record<string, any> = {};
 
@@ -234,6 +259,19 @@ export function computeReorderAnalysis({
     stockBySpec[key].reserved += reserved;
     stockBySpec[key].free += free;
     if (physical > 0) stockBySpec[key].count += 1;
+
+    if (reserved > 0 || (r.reservedForJC && physical > 0)) {
+      if (!reservedReelsBySpec[key]) reservedReelsBySpec[key] = [];
+      reservedReelsBySpec[key].push({
+        reelId: r.id,
+        reelNumber: String(r.reelNumber || r.id || '-'),
+        currentBalance: Math.round(physical * 100) / 100,
+        activeReservedWeight: Math.round(reserved * 100) / 100,
+        freeWeight: Math.round(free * 100) / 100,
+        reservedForJC: r.reservedForJC ?? null,
+        supplierName: r.supplierName ?? r.millName ?? null,
+      });
+    }
   }
 
   // 3. Build Free Regular FG Pool (never double-counted across POs!)
@@ -455,7 +493,10 @@ export function computeReorderAnalysis({
   }
 
   // 6. N-Day Outward Consumption Breakdown (with Item names!)
-  const consumptionBySpec: Record<string, { total: number; count: number }> = {};
+  const consumptionBySpec: Record<
+    string,
+    { total: number; count: number; directTotal: number; directCount: number }
+  > = {};
 
   for (const tx of outwardTransactions) {
     if (tx.isArchived || tx.type !== 'OUTWARD') continue;
@@ -475,7 +516,7 @@ export function computeReorderAnalysis({
 
     const sKey = ensureSpecMeta(pt, size, bf, gsm);
     if (!consumptionBySpec[sKey]) {
-      consumptionBySpec[sKey] = { total: 0, count: 0 };
+      consumptionBySpec[sKey] = { total: 0, count: 0, directTotal: 0, directCount: 0 };
     }
     consumptionBySpec[sKey].total += qty;
     consumptionBySpec[sKey].count += 1;
@@ -495,6 +536,8 @@ export function computeReorderAnalysis({
       });
       usage.consumedQty += qty;
     } else {
+      consumptionBySpec[sKey].directTotal += qty;
+      consumptionBySpec[sKey].directCount += 1;
       const usage = getOrCreateItemUsage(sKey, '__MANUAL_OUTWARD__', {
         productName: 'Direct / Manual Outward',
         customerName: '',
@@ -524,6 +567,7 @@ export function computeReorderAnalysis({
 
     const seenAllocKeys = new Set<string>();
     layers.forEach((layer: any, lIdx: number) => {
+      const layerName = layer?.layerName || layer?.name || `Layer ${lIdx + 1}`;
       const allocList: Array<{ reelId?: string; reelNumber?: string; weight: number }> = [];
       if (Array.isArray(layer?.allocatedReels)) {
         layer.allocatedReels.forEach((a: any) => {
@@ -570,10 +614,19 @@ export function computeReorderAnalysis({
             productName: jc.productName || 'N/A',
             customerName: jc.customerName || '',
             status: st,
+            targetDate: jc.targetDate ?? null,
             reservedQty: 0,
+            reels: [],
           };
         }
         reservedJobsBySpec[sKey][jcKey].reservedQty += alloc.weight;
+        reservedJobsBySpec[sKey][jcKey].reels.push({
+          reelId: reel.id,
+          reelNumber: String(reel.reelNumber || alloc.reelNumber || '-'),
+          layerName,
+          reservedQty: Math.round(alloc.weight * 100) / 100,
+          reelBalance: Math.round((Number(reel.currentBalance) || 0) * 100) / 100,
+        });
       }
     });
   }
@@ -591,7 +644,7 @@ export function computeReorderAnalysis({
       freeFg: 0,
       netBoxes: 0,
     };
-    const cons = consumptionBySpec[specKey] || { total: 0, count: 0 };
+    const cons = consumptionBySpec[specKey] || { total: 0, count: 0, directTotal: 0, directCount: 0 };
     const rule = reorderConfig?.rules?.[specKey] || null;
     const rol = rule ? Math.max(0, Number(rule.reorderLevel) || 0) : 0;
     const activeOrders = activeOrdersBySpec[specKey] || [];
@@ -626,6 +679,8 @@ export function computeReorderAnalysis({
     );
 
     const consumedLastNDays = Math.round(cons.total * 100) / 100;
+    const directOutwardLastNDays = Math.round(cons.directTotal * 100) / 100;
+    const jobConsumedLastNDays = Math.round(Math.max(0, consumedLastNDays - directOutwardLastNDays) * 100) / 100;
     const dailyAvgConsumption = Math.round((consumedLastNDays / safeDays) * 10) / 10;
     const tenDayAvgSuggestion = roundNiceQty(dailyAvgConsumption * 10, meta.unit);
 
@@ -673,6 +728,10 @@ export function computeReorderAnalysis({
       .map((j) => ({ ...j, reservedQty: Math.round(j.reservedQty * 100) / 100 }))
       .sort((a, b) => b.reservedQty - a.reservedQty);
 
+    const reservedReels = (reservedReelsBySpec[specKey] || [])
+      .slice()
+      .sort((a, b) => b.activeReservedWeight - a.activeReservedWeight);
+
     const relatedSameSizeSpecs: RelatedSizeStockDetail[] = [];
     for (const [otherKey, otherMeta] of Object.entries(specMeta)) {
       if (otherKey === specKey) continue;
@@ -719,6 +778,7 @@ export function computeReorderAnalysis({
       reelCount: stock.count,
       alternatePlusOneStock: Math.round(alternatePlusOneStock * 100) / 100,
       reservedByJobs,
+      reservedReels,
       relatedSameSizeSpecs,
 
       openPoNetNeed,
@@ -729,6 +789,9 @@ export function computeReorderAnalysis({
 
       analysisDays: safeDays,
       consumedLastNDays,
+      jobConsumedLastNDays,
+      directOutwardLastNDays,
+      directOutwardCountLastNDays: cons.directCount,
       dailyAvgConsumption,
       tenDayAvgSuggestion,
       txCountLastNDays: cons.count,

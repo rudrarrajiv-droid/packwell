@@ -989,6 +989,9 @@ export const updatePurchaseOrderWithSync = async (
           layers: recalculatedLayers,
         };
         jcUpdates.costingData = null;
+        // Mark as corrected so Job Costing uses recalculated requiredWeight instead of stale pre-sync allocatedReels
+        jcUpdates.lastCorrectedBy = user || 'System';
+        jcUpdates.lastCorrectedAt = new Date().toISOString();
 
         try {
           localStorage.removeItem(`packwell_job_costing_${jcId}`);
