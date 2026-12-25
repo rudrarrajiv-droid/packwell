@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { X, Calendar, Package, Factory, ChevronLeft, ArrowRight } from 'lucide-react';
 import type { Reel, ReelTransaction } from '../lib/supabase/reelService';
+import { hdpeMtrToKg } from '../lib/corrugationUtils';
 
 interface TotalPaperPurchaseModalProps {
   isOpen: boolean;
@@ -69,11 +70,17 @@ export default function TotalPaperPurchaseModal({
         
         let mappedType = "Semi Kraft";
         const pt = (reel.paperType || '').toLowerCase();
-        if (pt.includes('virgin') || pt.includes('vk')) mappedType = "Virgin Kraft";
+        const isHdpe = pt.trim() === 'hdpe';
+        if (isHdpe) mappedType = "HDPE";
+        else if (pt.includes('virgin') || pt.includes('vk')) mappedType = "Virgin Kraft";
         else if (pt.includes('chennai') || pt.includes('duplex')) mappedType = "Chennai";
         else if (pt.includes('other')) mappedType = "Others";
         else if (pt.includes('semi') || pt.includes('sk')) mappedType = "Semi Kraft";
         else if (pt.trim() !== '') mappedType = "Others";
+
+        const kgQty = isHdpe && Number(reel.reelSize) > 0 ? hdpeMtrToKg(qty, Number(reel.reelSize)) : qty;
+        const mtrQty = isHdpe ? qty : 0;
+        const paperKg = isHdpe ? 0 : qty;
 
         // Extract just the YYYY-MM-DD from date if it has time
         const rawDate = txn.date;
@@ -84,21 +91,28 @@ export default function TotalPaperPurchaseModal({
           date: dateString,
           vendor: reel.supplierName || 'Unknown Vendor',
           paperType: mappedType,
+          isHdpe,
           size: reel.reelSize,
           bf: reel.bf,
           gsm: reel.gsm,
           qty: qty,
+          kgQty,
+          paperKg,
+          mtrQty,
           amount: qty * rate,
           reelNo: reel.reelNumber || 'N/A'
         };
       })
       .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-    const totals = new Map<string, { qty: number; amount: number }>();
+    const totals = new Map<string, { qty: number; paperKg: number; mtrQty: number; hdpeKg: number; amount: number }>();
     purchases.forEach(p => {
-      const existing = totals.get(p.vendor) || { qty: 0, amount: 0 };
+      const existing = totals.get(p.vendor) || { qty: 0, paperKg: 0, mtrQty: 0, hdpeKg: 0, amount: 0 };
       totals.set(p.vendor, {
-        qty: existing.qty + p.qty,
+        qty: existing.qty + p.kgQty,
+        paperKg: existing.paperKg + p.paperKg,
+        mtrQty: existing.mtrQty + p.mtrQty,
+        hdpeKg: existing.hdpeKg + (p.isHdpe ? p.kgQty : 0),
         amount: existing.amount + p.amount
       });
     });
@@ -114,17 +128,30 @@ export default function TotalPaperPurchaseModal({
 
   if (!isOpen) return null;
 
+  const formatDualQty = (paperKg: number, mtrQty: number, hdpeKg: number) => {
+    if (mtrQty > 0 && paperKg > 0) {
+      return `${formatINR(paperKg)} Kg + ${formatINR(mtrQty)} Mtr (${formatINR(hdpeKg)} Kg)`;
+    }
+    if (mtrQty > 0) {
+      return `${formatINR(mtrQty)} Mtr (${formatINR(hdpeKg)} Kg)`;
+    }
+    return `${formatINR(paperKg)} Kg`;
+  };
+
   // Level 1 logic is `supplierTotals`
   // Level 2 logic: Group by Date for the selected supplier
   const supplierPurchases = selectedSupplier 
     ? allPurchases.filter(p => p.vendor === selectedSupplier)
     : [];
 
-  const dateTotalsMap = new Map<string, { qty: number; amount: number }>();
+  const dateTotalsMap = new Map<string, { qty: number; paperKg: number; mtrQty: number; hdpeKg: number; amount: number }>();
   supplierPurchases.forEach(p => {
-    const existing = dateTotalsMap.get(p.date) || { qty: 0, amount: 0 };
+    const existing = dateTotalsMap.get(p.date) || { qty: 0, paperKg: 0, mtrQty: 0, hdpeKg: 0, amount: 0 };
     dateTotalsMap.set(p.date, {
-      qty: existing.qty + p.qty,
+      qty: existing.qty + p.kgQty,
+      paperKg: existing.paperKg + p.paperKg,
+      mtrQty: existing.mtrQty + p.mtrQty,
+      hdpeKg: existing.hdpeKg + (p.isHdpe ? p.kgQty : 0),
       amount: existing.amount + p.amount
     });
   });
@@ -142,7 +169,9 @@ export default function TotalPaperPurchaseModal({
   const renderContent = () => {
     // LEVEL 3: Reel Wise Detail for a Specific Date
     if (selectedSupplier && selectedDate) {
-      const totalQty = dateSpecificPurchases.reduce((sum, p) => sum + p.qty, 0);
+      const totalPaperKg = dateSpecificPurchases.reduce((sum, p) => sum + p.paperKg, 0);
+      const totalMtr = dateSpecificPurchases.reduce((sum, p) => sum + p.mtrQty, 0);
+      const totalHdpeKg = dateSpecificPurchases.reduce((sum, p) => sum + (p.isHdpe ? p.kgQty : 0), 0);
       const totalAmt = dateSpecificPurchases.reduce((sum, p) => sum + p.amount, 0);
 
       return (
@@ -161,7 +190,7 @@ export default function TotalPaperPurchaseModal({
                     <th className="px-4 py-3 text-center">Reel No</th>
                     <th className="px-4 py-3 text-center">Type</th>
                     <th className="px-4 py-3 text-center">Specs (Size/BF/GSM)</th>
-                    <th className="px-4 py-3 text-right">Qty (Kgs)</th>
+                    <th className="px-4 py-3 text-right">Qty</th>
                     <th className="px-4 py-3 text-right">Amount (₹)</th>
                   </tr>
                 </thead>
@@ -178,9 +207,11 @@ export default function TotalPaperPurchaseModal({
                         <span className="bg-slate-100 px-2 py-0.5 rounded text-xs font-semibold">{p.paperType}</span>
                       </td>
                       <td className="px-4 py-3 text-center text-slate-600 text-xs whitespace-nowrap">
-                        {p.size}" | {p.bf} BF | {p.gsm} GSM
+                        {p.size}" | {p.isHdpe ? '-' : `${p.bf} BF`} | {p.gsm} GSM
                       </td>
-                      <td className="px-4 py-3 text-right font-semibold text-indigo-600">{formatINR(p.qty)}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-indigo-600">
+                        {p.isHdpe ? `${formatINR(p.qty)} Mtr (${formatINR(p.kgQty)} Kg)` : `${formatINR(p.qty)} Kg`}
+                      </td>
                       <td className="px-4 py-3 text-right font-semibold text-slate-700">₹ {formatINR(p.amount)}</td>
                     </tr>
                   ))}
@@ -188,7 +219,7 @@ export default function TotalPaperPurchaseModal({
                 <tfoot className="bg-slate-50 font-bold border-t border-slate-200">
                   <tr>
                     <td colSpan={4} className="px-4 py-3 text-right text-slate-600 uppercase text-xs tracking-wider">Total</td>
-                    <td className="px-4 py-3 text-right text-indigo-700">{formatINR(totalQty)}</td>
+                    <td className="px-4 py-3 text-right text-indigo-700">{formatDualQty(totalPaperKg, totalMtr, totalHdpeKg)}</td>
                     <td className="px-4 py-3 text-right text-slate-900">₹ {formatINR(totalAmt)}</td>
                   </tr>
                 </tfoot>
@@ -201,7 +232,9 @@ export default function TotalPaperPurchaseModal({
 
     // LEVEL 2: Date-Wise Summary for Selected Supplier
     if (selectedSupplier && !selectedDate) {
-      const totalQty = dateTotals.reduce((sum, d) => sum + d.qty, 0);
+      const totalPaperKg = dateTotals.reduce((sum, d) => sum + d.paperKg, 0);
+      const totalMtr = dateTotals.reduce((sum, d) => sum + d.mtrQty, 0);
+      const totalHdpeKg = dateTotals.reduce((sum, d) => sum + d.hdpeKg, 0);
       const totalAmt = dateTotals.reduce((sum, d) => sum + d.amount, 0);
 
       return (
@@ -217,7 +250,7 @@ export default function TotalPaperPurchaseModal({
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold text-xs uppercase tracking-wider">
                   <tr>
                     <th className="px-4 py-3">Date</th>
-                    <th className="px-4 py-3 text-right">Total Weight (Kgs)</th>
+                    <th className="px-4 py-3 text-right">Total Qty</th>
                     <th className="px-4 py-3 text-right">Total Value (₹)</th>
                   </tr>
                 </thead>
@@ -232,7 +265,7 @@ export default function TotalPaperPurchaseModal({
                         onClick={() => setSelectedDate(d.date)}
                         title="Click to view reel details for this date"
                       >
-                        {formatINR(d.qty)}
+                        {formatDualQty(d.paperKg, d.mtrQty, d.hdpeKg)}
                       </td>
                       <td className="px-4 py-3 text-right font-semibold text-slate-700">₹ {formatINR(d.amount)}</td>
                     </tr>
@@ -241,7 +274,7 @@ export default function TotalPaperPurchaseModal({
                 <tfoot className="bg-slate-50 font-bold border-t border-slate-200">
                   <tr>
                     <td className="px-4 py-3 text-right text-slate-600 uppercase text-xs tracking-wider">Grand Total</td>
-                    <td className="px-4 py-3 text-right text-indigo-700">{formatINR(totalQty)}</td>
+                    <td className="px-4 py-3 text-right text-indigo-700">{formatDualQty(totalPaperKg, totalMtr, totalHdpeKg)}</td>
                     <td className="px-4 py-3 text-right text-slate-900">₹ {formatINR(totalAmt)}</td>
                   </tr>
                 </tfoot>
@@ -277,9 +310,9 @@ export default function TotalPaperPurchaseModal({
                   <div className="font-semibold text-slate-800 truncate pr-2" title={st.vendor}>{st.vendor}</div>
                   <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-indigo-500 transition-colors" />
                 </div>
-                <div className="flex items-center justify-between text-sm">
-                  <div className="text-slate-500">Qty: <span className="font-bold text-indigo-600">{formatINR(st.qty)}</span></div>
-                  <div className="text-slate-500">₹ <span className="font-bold text-slate-700">{formatINR(st.amount)}</span></div>
+                <div className="flex items-center justify-between text-sm gap-2">
+                  <div className="text-slate-500">Qty: <span className="font-bold text-indigo-600">{formatDualQty(st.paperKg, st.mtrQty, st.hdpeKg)}</span></div>
+                  <div className="text-slate-500 whitespace-nowrap">₹ <span className="font-bold text-slate-700">{formatINR(st.amount)}</span></div>
                 </div>
               </div>
             ))}

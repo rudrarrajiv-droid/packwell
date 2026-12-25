@@ -58,6 +58,9 @@ export interface MonthlyConversionMetrics {
   month: string;
   totalOperationalExpenses: number;
   totalPaperConsumedKg: number;
+  paperOnlyConsumedKg?: number;
+  hdpeConsumedMtr?: number;
+  hdpeConsumedKg?: number;
   totalPaperConsumedAmt: number;
   actualConversionCostPerKg: number;
   activeExpenseCount: number;
@@ -356,12 +359,13 @@ export const computeMonthlyConversionMetrics = ({
     });
   }
 
-  // 1. Paper Consumption (Kg & Amount)
-  const paperStats: Record<string, { conQty: number; conAmt: number }> = {
-    'Semi Kraft': { conQty: 0, conAmt: 0 },
-    'Virgin Kraft': { conQty: 0, conAmt: 0 },
-    Chennai: { conQty: 0, conAmt: 0 },
-    Others: { conQty: 0, conAmt: 0 },
+  // 1. Paper Consumption (Kg & Amount) — HDPE kept separate (Mtr -> Kg for denominator, Mtr * rate for amount)
+  const paperStats: Record<string, { conQty: number; conMtr: number; conAmt: number }> = {
+    'Semi Kraft': { conQty: 0, conMtr: 0, conAmt: 0 },
+    'Virgin Kraft': { conQty: 0, conMtr: 0, conAmt: 0 },
+    Chennai: { conQty: 0, conMtr: 0, conAmt: 0 },
+    Others: { conQty: 0, conMtr: 0, conAmt: 0 },
+    HDPE: { conQty: 0, conMtr: 0, conAmt: 0 },
   };
 
   const reelMap = new Map<string, { type: string; rate: number; isHdpe: boolean; reelSize: number }>();
@@ -369,7 +373,8 @@ export const computeMonthlyConversionMetrics = ({
     let type = 'Semi Kraft';
     const pt = (r.paperType || '').toLowerCase();
     const isHdpe = pt.trim() === 'hdpe';
-    if (pt.includes('virgin') || pt.includes('vk')) type = 'Virgin Kraft';
+    if (isHdpe) type = 'HDPE';
+    else if (pt.includes('virgin') || pt.includes('vk')) type = 'Virgin Kraft';
     else if (pt.includes('chennai') || pt.includes('duplex')) type = 'Chennai';
     else if (pt.includes('other')) type = 'Others';
     else if (pt.includes('sk') || pt.includes('semi')) type = 'Semi Kraft';
@@ -396,6 +401,9 @@ export const computeMonthlyConversionMetrics = ({
     if (date >= monthStart && date < monthEnd && !isAuditTxn) {
       if (txn.type === 'OUTWARD' || txn.type === 'ALLOCATION') {
         paperStats[type].conQty += qtyKg;
+        if (reelInfo.isHdpe) {
+          paperStats[type].conMtr += rawQty;
+        }
         paperStats[type].conAmt += amt;
       }
     }
@@ -408,7 +416,10 @@ export const computeMonthlyConversionMetrics = ({
     if (manualConAmt !== undefined) paperStats[type].conAmt = manualConAmt;
   });
 
+  const hdpeConsumedKg = paperStats.HDPE.conQty;
+  const hdpeConsumedMtr = paperStats.HDPE.conMtr;
   const totalPaperConsumedKg = Object.values(paperStats).reduce((acc, s) => acc + s.conQty, 0);
+  const paperOnlyConsumedKg = Math.max(0, totalPaperConsumedKg - hdpeConsumedKg);
   const totalPaperConsumedAmt = Object.values(paperStats).reduce((acc, s) => acc + s.conAmt, 0);
 
   // 2. Auto Freight Outward
@@ -542,6 +553,9 @@ export const computeMonthlyConversionMetrics = ({
     month,
     totalOperationalExpenses,
     totalPaperConsumedKg,
+    paperOnlyConsumedKg,
+    hdpeConsumedMtr,
+    hdpeConsumedKg,
     totalPaperConsumedAmt,
     actualConversionCostPerKg,
     activeExpenseCount: expenseBreakdown.length,

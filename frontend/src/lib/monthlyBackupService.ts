@@ -7,6 +7,7 @@ import { getProducts } from './supabase/productService';
 import { getDCRecordsByMonth } from './supabase/dcRecordService';
 import { getAttendanceByMonth } from './supabase/attendanceService';
 import { buildJobCostingData } from '../pages/job-costing/jobCostingService';
+import { hdpeMtrToKg } from './corrugationUtils';
 import { downloadExcel } from '../utils/exportUtils';
 
 export interface BackupProgressCallback {
@@ -199,7 +200,13 @@ export async function downloadCompleteMonthlyBackup(
   const dcDailySheetData: any[] = [];
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = `${selectedMonth}-${day.toString().padStart(2, '0')}`;
-    const dayTx = allReelTransactions.filter((t: any) => t.date && t.date.startsWith(dateStr));
+    const dayTx = allReelTransactions.filter(
+      (t: any) =>
+        t.date &&
+        t.date.startsWith(dateStr) &&
+        (t.type === 'OUTWARD' || t.type === 'ALLOCATION') &&
+        !(t.notes || '').toLowerCase().includes('audit')
+    );
 
     let skWeight = 0;
     let vk20Weight = 0;
@@ -207,34 +214,43 @@ export async function downloadCompleteMonthlyBackup(
     let vk25Weight = 0;
     let vk28Weight = 0;
     let duplexWeight = 0;
+    let hdpeMtr = 0;
+    let hdpeKg = 0;
     let totalAmount = 0;
 
     dayTx.forEach((tx: any) => {
       const reel = reelsMap[tx.reelId] || reelsMap[String(tx.reelNumber || '').trim().toUpperCase()];
-      const qty = Number(tx.quantity || 0);
+      if (!reel) return;
+      const rawQty = Number(tx.quantity || 0);
       const rate = Number(reel?.rate || 0);
-      const amt = qty * rate;
+      const amt = rawQty * rate;
 
       const pt = String(reel?.paperType || '').toUpperCase();
+      const isHdpe = pt.trim() === 'HDPE';
       const bfNum = Number(reel?.bf) || 0;
 
-      if (pt.includes('SK') || pt.includes('SEMI') || (pt.includes('CHENNAI') && !pt.includes('DUP') && !pt.includes('HWC'))) {
-        skWeight += qty;
+      if (isHdpe) {
+        hdpeMtr += rawQty;
+        if (Number(reel?.reelSize) > 0) {
+          hdpeKg += hdpeMtrToKg(rawQty, Number(reel.reelSize));
+        }
+      } else if (pt.includes('SK') || pt.includes('SEMI') || (pt.includes('CHENNAI') && !pt.includes('DUP') && !pt.includes('HWC'))) {
+        skWeight += rawQty;
       } else if (pt.includes('VK') || pt.includes('VIRGIN')) {
-        if (bfNum <= 20) vk20Weight += qty;
-        else if (bfNum > 20 && bfNum <= 22) vk22Weight += qty;
-        else if (bfNum > 22 && bfNum <= 25) vk25Weight += qty;
-        else vk28Weight += qty;
+        if (bfNum <= 20) vk20Weight += rawQty;
+        else if (bfNum > 20 && bfNum <= 22) vk22Weight += rawQty;
+        else if (bfNum > 22 && bfNum <= 25) vk25Weight += rawQty;
+        else vk28Weight += rawQty;
       } else if (pt.includes('DUPLEX') || pt.includes('HWC') || pt.includes('DUP')) {
-        duplexWeight += qty;
+        duplexWeight += rawQty;
       } else {
-        skWeight += qty;
+        skWeight += rawQty;
       }
 
       totalAmount += amt;
     });
 
-    const totalWeight = skWeight + vk20Weight + vk22Weight + vk25Weight + vk28Weight + duplexWeight;
+    const totalWeight = skWeight + vk20Weight + vk22Weight + vk25Weight + vk28Weight + duplexWeight + hdpeKg;
     const dayAttendance = attendanceList.filter((a: any) => a.date === dateStr);
     const manpowerCost = dayAttendance.reduce(
       (sum: number, a: any) => sum + (a.perDayAmount || 0) + (a.otAmount || 0) + (a.refreshment || 0),
@@ -246,7 +262,7 @@ export async function downloadCompleteMonthlyBackup(
     const scrap = dcRec?.scrap || 0;
     const conversionCostPerKg = totalWeight > 0 ? manpowerCost / totalWeight : 0;
 
-    if (totalWeight > 0 || manpowerCost > 0 || dcRec) {
+    if (totalWeight > 0 || hdpeMtr > 0 || manpowerCost > 0 || dcRec) {
       dcDailySheetData.push({
         'Date': dateStr,
         'Semi Kraft (Kg)': Math.round(skWeight),
@@ -255,6 +271,8 @@ export async function downloadCompleteMonthlyBackup(
         'Virgin 25 BF (Kg)': Math.round(vk25Weight),
         'Virgin 28 BF (Kg)': Math.round(vk28Weight),
         'Duplex (Kg)': Math.round(duplexWeight),
+        'HDPE (Mtr)': Math.round(hdpeMtr * 10) / 10,
+        'HDPE (Kg)': Math.round(hdpeKg * 10) / 10,
         'Total Paper (Kg)': Math.round(totalWeight),
         'Paper Amount (₹)': Math.round(totalAmount),
         'Manpower Cost (₹)': Math.round(manpowerCost),

@@ -79,10 +79,29 @@ export interface ExpenseSheetData {
   items: ExpenseDetailItem[];
 }
 
+export interface PaperStatBucket {
+  opnQty: number;
+  opnAmt: number;
+  purQty: number;
+  purAmt: number;
+  adjQty?: number;
+  adjAmt?: number;
+  conQty: number;
+  conAmt: number;
+  cloQty: number;
+  cloAmt: number;
+  opnMtr?: number;
+  purMtr?: number;
+  adjMtr?: number;
+  conMtr?: number;
+  cloMtr?: number;
+  isMtrCategory?: boolean;
+}
+
 export interface MRExportParams {
   monthFormattedTitle: string;
-  paperStats: Record<string, { opnQty: number; opnAmt: number; purQty: number; purAmt: number; conQty: number; conAmt: number; cloQty: number; cloAmt: number }>;
-  paperTotals: { opnQty: number; opnAmt: number; purQty: number; purAmt: number; conQty: number; conAmt: number; cloQty: number; cloAmt: number };
+  paperStats: Record<string, PaperStatBucket>;
+  paperTotals: { opnQty: number; opnAmt: number; purQty: number; purAmt: number; adjQty?: number; adjAmt?: number; conQty: number; conAmt: number; cloQty: number; cloAmt: number };
   visibleSaleParties: string[];
   manualData: Record<string, number>;
   cashScrapRevenue: number;
@@ -193,15 +212,18 @@ export const buildMRPDFDoc = (params: MRExportParams): jsPDF => {
   doc.text('PACKWELL INDIA  |  EXECUTIVE STATEMENT', pageWidth / 2, 18.5, { align: 'center' });
 
   // 2. Table 1: Paper Inventory
+  const fmtPaperQty = (s: PaperStatBucket, kgVal: number, mtrVal?: number) =>
+    s.isMtrCategory ? `${fmt(mtrVal || 0)} Mtr (${fmt(kgVal)} Kg)` : fmt(kgVal);
+
   const paperRows = Object.entries(params.paperStats).map(([type, s]) => [
     type,
-    fmt(s.opnQty),
+    fmtPaperQty(s, s.opnQty, s.opnMtr),
     fmt(s.opnAmt),
-    fmt(s.purQty),
+    fmtPaperQty(s, s.purQty, s.purMtr),
     fmt(s.purAmt),
-    fmt(s.conQty),
+    fmtPaperQty(s, s.conQty, s.conMtr),
     fmt(s.conAmt),
-    fmt(s.cloQty),
+    fmtPaperQty(s, s.cloQty, s.cloMtr),
     fmt(s.cloAmt)
   ]);
 
@@ -332,6 +354,7 @@ export const buildMRPDFDoc = (params: MRExportParams): jsPDF => {
   const virginKraftStock = params.paperStats['Virgin Kraft']?.cloAmt || 0;
   const duplexStock = params.paperStats['Chennai']?.cloAmt || 0;
   const othersStock = params.paperStats['Others']?.cloAmt || 0;
+  const hdpeStock = params.paperStats['HDPE']?.cloAmt || 0;
 
   const stockRows = [
     ['Finished Goods Inventory (Closing)', fmt(params.fgStockValue)],
@@ -341,6 +364,7 @@ export const buildMRPDFDoc = (params: MRExportParams): jsPDF => {
     ['Raw Material: Virgin Kraft Paper', fmt(virginKraftStock)],
     ['Raw Material: Duplex Paper', fmt(duplexStock)],
     ['Raw Material: Others Paper', fmt(othersStock)],
+    ['Raw Material: HDPE Film Rolls', fmt(hdpeStock)],
     ['Other Raw Materials & Consumables', fmt(params.rmStockValue)]
   ];
 
@@ -797,13 +821,13 @@ export const exportMRToExcel = (params: MRExportParams) => {
   let paperRowIdx = 6;
   Object.entries(params.paperStats).forEach(([type, s]) => {
     setMainCell(paperRowIdx, 0, type, STYLES.tdLeft);
-    setMainCell(paperRowIdx, 1, s.opnQty, STYLES.tdRight);
+    setMainCell(paperRowIdx, 1, s.isMtrCategory ? `${fmt(s.opnMtr || 0)} Mtr (${fmt(s.opnQty)} Kg)` : s.opnQty, STYLES.tdRight);
     setMainCell(paperRowIdx, 2, s.opnAmt, STYLES.tdRight);
-    setMainCell(paperRowIdx, 3, s.purQty, STYLES.tdRight);
+    setMainCell(paperRowIdx, 3, s.isMtrCategory ? `${fmt(s.purMtr || 0)} Mtr (${fmt(s.purQty)} Kg)` : s.purQty, STYLES.tdRight);
     setMainCell(paperRowIdx, 4, s.purAmt, STYLES.tdRight);
-    setMainCell(paperRowIdx, 5, s.conQty, STYLES.tdRight);
+    setMainCell(paperRowIdx, 5, s.isMtrCategory ? `${fmt(s.conMtr || 0)} Mtr (${fmt(s.conQty)} Kg)` : s.conQty, STYLES.tdRight);
     setMainCell(paperRowIdx, 6, s.conAmt, STYLES.tdRight);
-    setMainCell(paperRowIdx, 7, s.cloQty, STYLES.tdRight);
+    setMainCell(paperRowIdx, 7, s.isMtrCategory ? `${fmt(s.cloMtr || 0)} Mtr (${fmt(s.cloQty)} Kg)` : s.cloQty, STYLES.tdRight);
     setMainCell(paperRowIdx, 8, s.cloAmt, STYLES.tdRight);
     paperRowIdx++;
   });
@@ -906,6 +930,7 @@ export const exportMRToExcel = (params: MRExportParams) => {
   const virginKraftStock = params.paperStats['Virgin Kraft']?.cloAmt || 0;
   const duplexStock = params.paperStats['Chennai']?.cloAmt || 0;
   const othersStock = params.paperStats['Others']?.cloAmt || 0;
+  const hdpeStock = params.paperStats['HDPE']?.cloAmt || 0;
 
   mergeMainCells(leftCur, 0, leftCur, 2, 'INVENTORY ASSET VALUATION', STYLES.boxHeader);
   leftCur++;
@@ -921,6 +946,7 @@ export const exportMRToExcel = (params: MRExportParams) => {
     ['Raw Material: Virgin Kraft Paper', virginKraftStock],
     ['Raw Material: Duplex Paper', duplexStock],
     ['Raw Material: Others Paper', othersStock],
+    ['Raw Material: HDPE Film Rolls', hdpeStock],
     ['Other Raw Materials & Consumables', params.rmStockValue],
   ];
 

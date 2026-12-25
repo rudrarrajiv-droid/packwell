@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { X, Calendar, Package } from 'lucide-react';
 import type { Reel, ReelTransaction } from '../lib/supabase/reelService';
+import { hdpeMtrToKg } from '../lib/corrugationUtils';
 
 interface PaperPurchaseDetailsModalProps {
   isOpen: boolean;
@@ -62,7 +63,9 @@ export default function PaperPurchaseDetailsModal({
       
       let mappedType = "Semi Kraft";
       const pt = (reel.paperType || '').toLowerCase();
-      if (pt.includes('virgin') || pt.includes('vk')) mappedType = "Virgin Kraft";
+      const isHdpe = pt.trim() === 'hdpe';
+      if (isHdpe) mappedType = "HDPE";
+      else if (pt.includes('virgin') || pt.includes('vk')) mappedType = "Virgin Kraft";
       else if (pt.includes('chennai') || pt.includes('duplex')) mappedType = "Chennai";
       else if (pt.includes('other')) mappedType = "Others";
       else if (pt.includes('semi') || pt.includes('sk')) mappedType = "Semi Kraft";
@@ -72,6 +75,8 @@ export default function PaperPurchaseDetailsModal({
     }).map(txn => {
       const reel = reelMap.get(txn.reelId)!;
       const qty = Number(txn.quantity) || 0;
+      const isHdpe = String(reel.paperType || '').toLowerCase().trim() === 'hdpe';
+      const kgQty = isHdpe && Number(reel.reelSize) > 0 ? hdpeMtrToKg(qty, Number(reel.reelSize)) : qty;
       const rate = reel.rate || 0;
       return {
         id: txn.id,
@@ -81,6 +86,8 @@ export default function PaperPurchaseDetailsModal({
         bf: reel.bf,
         gsm: reel.gsm,
         qty: qty,
+        kgQty,
+        isHdpe,
         amount: qty * rate
       };
     }).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
@@ -88,7 +95,9 @@ export default function PaperPurchaseDetailsModal({
 
   if (!isOpen) return null;
 
+  const isHdpeModal = paperType === 'HDPE';
   const totalQty = purchases.reduce((sum, p) => sum + p.qty, 0);
+  const totalKgQty = purchases.reduce((sum, p) => sum + p.kgQty, 0);
   const totalAmt = purchases.reduce((sum, p) => sum + p.amount, 0);
 
   return (
@@ -132,7 +141,7 @@ export default function PaperPurchaseDetailsModal({
                       <th className="px-4 py-3 text-center">Size</th>
                       <th className="px-4 py-3 text-center">BF</th>
                       <th className="px-4 py-3 text-center">GSM</th>
-                      <th className="px-4 py-3 text-right">Qty (Kgs)</th>
+                      <th className="px-4 py-3 text-right">{isHdpeModal ? 'Qty (Mtr / Kg)' : 'Qty (Kgs)'}</th>
                       <th className="px-4 py-3 text-right">Amount (₹)</th>
                     </tr>
                   </thead>
@@ -147,9 +156,11 @@ export default function PaperPurchaseDetailsModal({
                         </td>
                         <td className="px-4 py-3 font-medium text-slate-800">{p.vendor}</td>
                         <td className="px-4 py-3 text-center text-slate-600">{p.size}</td>
-                        <td className="px-4 py-3 text-center text-slate-600">{p.bf}</td>
+                        <td className="px-4 py-3 text-center text-slate-600">{p.isHdpe ? '-' : p.bf}</td>
                         <td className="px-4 py-3 text-center text-slate-600">{p.gsm}</td>
-                        <td className="px-4 py-3 text-right font-semibold text-indigo-600">{formatINR(p.qty)}</td>
+                        <td className="px-4 py-3 text-right font-semibold text-indigo-600">
+                          {p.isHdpe ? `${formatINR(p.qty)} Mtr (${formatINR(p.kgQty)} Kg)` : formatINR(p.qty)}
+                        </td>
                         <td className="px-4 py-3 text-right font-semibold text-slate-700">₹ {formatINR(p.amount)}</td>
                       </tr>
                     ))}
@@ -157,7 +168,9 @@ export default function PaperPurchaseDetailsModal({
                   <tfoot className="bg-slate-50 font-bold border-t border-slate-200">
                     <tr>
                       <td colSpan={5} className="px-4 py-3 text-right text-slate-600 uppercase text-xs tracking-wider">Total</td>
-                      <td className="px-4 py-3 text-right text-indigo-700">{formatINR(totalQty)}</td>
+                      <td className="px-4 py-3 text-right text-indigo-700">
+                        {isHdpeModal ? `${formatINR(totalQty)} Mtr (${formatINR(totalKgQty)} Kg)` : formatINR(totalQty)}
+                      </td>
                       <td className="px-4 py-3 text-right text-slate-900">₹ {formatINR(totalAmt)}</td>
                     </tr>
                   </tfoot>

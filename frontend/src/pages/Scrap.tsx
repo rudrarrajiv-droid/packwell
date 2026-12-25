@@ -2,7 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Trash2, Search, Plus, Loader2, AlertCircle, Archive, X, Printer, Edit2 } from 'lucide-react';
 import { getScrapEntries, createScrapEntry, updateScrapEntry, deleteScrapEntry } from '../lib/supabase/scrapService';
-import { getReelTransactions } from '../lib/supabase/reelService';
+import { getReels, getReelTransactions } from '../lib/supabase/reelService';
+import { hdpeMtrToKg } from '../lib/corrugationUtils';
 import type { ScrapEntry } from '../lib/types/models';
 import { useAuth } from '../contexts/AuthContext';
 import ExportButtons from '../components/ExportButtons';
@@ -47,6 +48,11 @@ export default function Scrap() {
     queryFn: () => getScrapEntries()
   });
 
+  const { data: reels = [] } = useQuery({
+    queryKey: ['reels'],
+    queryFn: getReels
+  });
+
   const { data: reelTxns = [] } = useQuery({
     queryKey: ['reelTransactions'],
     queryFn: getReelTransactions
@@ -80,9 +86,21 @@ export default function Scrap() {
     }, { totalCash: 0, totalBilling: 0, totalScrapWeight: 0 });
   }, [filteredScrap]);
 
-  const { paperConsumptionWeight, scrapRatio } = useMemo(() => {
-    let paperConsumptionWeight = 0;
-    
+  const { paperConsumptionWeight, paperOnlyKg, hdpeMtr, hdpeKg, scrapRatio } = useMemo(() => {
+    let paperOnly = 0;
+    let hdpeMeters = 0;
+    let hdpeKgs = 0;
+
+    const reelMap = new Map<string, { isHdpe: boolean; reelSize: number }>();
+    reels.forEach(r => {
+      if (r.id) {
+        reelMap.set(r.id, {
+          isHdpe: String(r.paperType || '').toLowerCase().trim() === 'hdpe',
+          reelSize: Number(r.reelSize) || 0,
+        });
+      }
+    });
+
     const start = new Date(fromDate);
     start.setHours(0, 0, 0, 0);
     const end = new Date(toDate);
@@ -90,18 +108,46 @@ export default function Scrap() {
 
     reelTxns.forEach(txn => {
       if (txn.type === 'OUTWARD' || txn.type === 'ALLOCATION') {
-        const itemDate = new Date(txn.date);
-        itemDate.setHours(0, 0, 0, 0);
-        if (itemDate >= start && itemDate <= end) {
-          paperConsumptionWeight += Number(txn.quantity) || 0;
+        const isAudit = (txn.notes || '').toLowerCase().includes('audit');
+        if (isAudit) return;
+        const reelInfo = reelMap.get(txn.reelId);
+        if (!reelInfo) return; // Match MR.tsx & Conversion Report: skip deleted/archived reels
+
+        const rawDate = String(txn.date || '').trim();
+        let inRange = false;
+        if (/^\d{4}-\d{2}-\d{2}/.test(rawDate)) {
+          const dPrefix = rawDate.slice(0, 10);
+          inRange = dPrefix >= fromDate && dPrefix <= toDate;
+        } else {
+          const itemDate = new Date(rawDate);
+          itemDate.setHours(0, 0, 0, 0);
+          inRange = itemDate >= start && itemDate <= end;
+        }
+        if (!inRange) return;
+
+        const rawQty = Number(txn.quantity) || 0;
+        if (reelInfo.isHdpe) {
+          hdpeMeters += rawQty;
+          if (reelInfo.reelSize > 0) {
+            hdpeKgs += hdpeMtrToKg(rawQty, reelInfo.reelSize);
+          }
+        } else {
+          paperOnly += rawQty;
         }
       }
     });
 
-    const scrapRatio = paperConsumptionWeight > 0 ? (totalScrapWeight / paperConsumptionWeight) * 100 : 0;
+    const totalKg = Math.round(paperOnly + hdpeKgs);
+    const scrapRatio = totalKg > 0 ? (totalScrapWeight / totalKg) * 100 : 0;
 
-    return { paperConsumptionWeight, scrapRatio };
-  }, [reelTxns, fromDate, toDate, totalScrapWeight]);
+    return {
+      paperConsumptionWeight: totalKg,
+      paperOnlyKg: Math.round(paperOnly),
+      hdpeMtr: Math.round(hdpeMeters * 10) / 10,
+      hdpeKg: Math.round(hdpeKgs),
+      scrapRatio,
+    };
+  }, [reels, reelTxns, fromDate, toDate, totalScrapWeight]);
 
   const totalValueCalc = useMemo(() => {
     const w = Number(weight) || 0;
@@ -212,8 +258,8 @@ export default function Scrap() {
 
   return (
     <div className="flex flex-col h-full bg-secondary/30">
-      <div className="flex items-center justify-between p-6 bg-background border-b border-border print:hidden">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-4 p-5 bg-background border-b border-border print:hidden">
+        <div className="flex items-center gap-3 shrink-0">
           <div className="p-2.5 bg-orange-500/10 text-orange-500 rounded-xl">
             <Archive className="w-6 h-6" />
           </div>
@@ -222,34 +268,36 @@ export default function Scrap() {
             <p className="text-sm text-muted-foreground mt-1">Track scrap sales and generated revenue</p>
           </div>
         </div>
-        <div className="flex items-center gap-4">
-          <div className="flex items-center bg-gradient-to-r from-red-500/10 to-orange-500/10 border border-orange-200 dark:border-orange-900/50 rounded-xl px-4 py-2 shadow-sm relative overflow-hidden group">
-            <div className="absolute inset-0 bg-gradient-to-r from-red-500/10 to-orange-500/10 translate-x-[-100%] group-hover:translate-x-0 transition-transform duration-500"></div>
-            <div className="flex flex-col relative z-10">
-              <span className="text-[10px] font-bold text-orange-600 dark:text-orange-400 uppercase tracking-wider">Scrap Ratio</span>
-              <div className="flex items-baseline gap-1">
-                <span className="text-xl font-black text-red-600 dark:text-red-400">{scrapRatio.toFixed(1)}%</span>
-              </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-3.5 bg-gradient-to-r from-red-500/10 to-orange-500/10 border border-orange-200 dark:border-orange-900/50 rounded-xl px-4 py-2 shadow-sm shrink-0">
+            <div className="flex flex-col shrink-0">
+              <span className="text-[10px] font-bold text-orange-600 dark:text-orange-400 uppercase tracking-wider whitespace-nowrap">Scrap Ratio</span>
+              <span className="text-xl font-black text-red-600 dark:text-red-400 whitespace-nowrap">{scrapRatio.toFixed(1)}%</span>
             </div>
-            <div className="w-px h-8 bg-orange-200 dark:bg-orange-800 mx-4 relative z-10"></div>
-            <div className="flex flex-col relative z-10 text-right">
-              <span className="text-[10px] text-muted-foreground uppercase">Paper</span>
-              <span className="text-sm font-semibold text-foreground">{paperConsumptionWeight.toLocaleString()} kg</span>
+            <div className="w-px self-stretch bg-orange-200 dark:bg-orange-800"></div>
+            <div className="flex flex-col text-right shrink-0">
+              <span className="text-[10px] text-muted-foreground uppercase whitespace-nowrap">Paper</span>
+              <span className="text-sm font-bold text-foreground whitespace-nowrap">{paperConsumptionWeight.toLocaleString()} kg</span>
+              {hdpeMtr > 0 && (
+                <span className="text-[10px] text-cyan-700 dark:text-cyan-400 font-semibold whitespace-nowrap">
+                  {paperOnlyKg.toLocaleString()} kg + {Math.round(hdpeMtr).toLocaleString()} Mtr HDPE ({hdpeKg.toLocaleString()} kg)
+                </span>
+              )}
             </div>
-            <div className="w-px h-8 bg-orange-200 dark:bg-orange-800 mx-4 relative z-10"></div>
-            <div className="flex flex-col relative z-10 text-left">
-              <span className="text-[10px] text-muted-foreground uppercase">Scrap</span>
-              <span className="text-sm font-semibold text-foreground">{totalScrapWeight.toLocaleString()} kg</span>
+            <div className="w-px self-stretch bg-orange-200 dark:bg-orange-800"></div>
+            <div className="flex flex-col text-left shrink-0">
+              <span className="text-[10px] text-muted-foreground uppercase whitespace-nowrap">Scrap</span>
+              <span className="text-sm font-bold text-foreground whitespace-nowrap">{totalScrapWeight.toLocaleString()} kg</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 px-4 py-2 bg-secondary/50 rounded-lg border border-border">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-2 bg-secondary/50 rounded-lg border border-border shrink-0">
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="text-sm text-muted-foreground">Cash Revenue:</span>
               <span className="font-bold text-green-600">₹ {totalCash.toLocaleString('en-IN')}</span>
             </div>
-            <div className="w-px h-4 bg-border"></div>
-            <div className="flex items-center gap-2">
+            <div className="w-px h-4 bg-border hidden sm:block"></div>
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="text-sm text-muted-foreground">Billing Revenue:</span>
               <span className="font-bold text-blue-600">₹ {totalBilling.toLocaleString('en-IN')}</span>
             </div>

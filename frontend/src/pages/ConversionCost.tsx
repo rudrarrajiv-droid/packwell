@@ -86,6 +86,9 @@ export default function ConversionCost() {
         label: formatMonthLabel(m),
         expenses: data?.totalOperationalExpenses ?? 0,
         paperKg: data?.totalPaperConsumedKg ?? 0,
+        paperOnlyKg: data?.paperOnlyConsumedKg ?? (data?.totalPaperConsumedKg ?? 0),
+        hdpeMtr: data?.hdpeConsumedMtr ?? 0,
+        hdpeKg: data?.hdpeConsumedKg ?? 0,
         actualPerKg: Math.round(actual * 100) / 100,
         diffPerKg: Math.round(diff * 100) / 100,
       };
@@ -127,6 +130,9 @@ export default function ConversionCost() {
   const actualRate = targetMonthMetrics?.actualConversionCostPerKg ?? 0;
   const totalExpenses = targetMonthMetrics?.totalOperationalExpenses ?? 0;
   const totalPaperKg = targetMonthMetrics?.totalPaperConsumedKg ?? 0;
+  const hdpeMtr = targetMonthMetrics?.hdpeConsumedMtr ?? 0;
+  const hdpeKg = targetMonthMetrics?.hdpeConsumedKg ?? 0;
+  const paperOnlyKg = targetMonthMetrics?.paperOnlyConsumedKg ?? Math.max(0, totalPaperKg - hdpeKg);
   const rateGap = actualRate > 0 ? actualRate - standardRate : 0;
   const isOverStandard = actualRate > standardRate && actualRate > 0;
 
@@ -371,6 +377,11 @@ export default function ConversionCost() {
                 <div className="text-2xl font-black text-blue-700 mt-2">
                   {formatINR(totalPaperKg)} Kg
                 </div>
+                {hdpeMtr > 0 && (
+                  <div className="text-[11px] text-blue-800 font-bold mt-1">
+                    Paper: {formatINR(paperOnlyKg)} Kg + HDPE: {formatINR(hdpeMtr)} Mtr ({formatINR(hdpeKg)} Kg)
+                  </div>
+                )}
                 <div className="text-[11px] text-blue-700/80 font-semibold mt-1">
                   Paper Value: ₹{formatINR(targetMonthMetrics?.totalPaperConsumedAmt ?? 0)}
                 </div>
@@ -529,7 +540,14 @@ export default function ConversionCost() {
                     >
                       <td className="px-4 py-2.5 font-bold text-slate-800">{row.label}</td>
                       <td className="px-3 py-2.5 text-right text-slate-700">₹{formatINR(row.expenses)}</td>
-                      <td className="px-3 py-2.5 text-right text-slate-700">{formatINR(row.paperKg)}</td>
+                      <td className="px-3 py-2.5 text-right text-slate-700">
+                        <div>{formatINR(row.paperKg)}</div>
+                        {row.hdpeMtr > 0 && (
+                          <div className="text-[10px] text-slate-500">
+                            {formatINR(row.paperOnlyKg)} Kg + {formatINR(row.hdpeMtr)} Mtr ({formatINR(row.hdpeKg)} Kg)
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 text-right">
                         {row.actualPerKg > 0 ? (
                           <span

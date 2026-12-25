@@ -555,12 +555,30 @@ export default function MR() {
   // --- AUTOMATIC CALCULATIONS & MAPPINGS ---
 
   // 1. PAPER INVENTORY (Opening, Purchase, Audit Adjustment, Consumption, Closing)
+  // HDPE is tracked in a separate row: Qty in Mtr (with Kg in bracket via hdpeMtrToKg), Amount strictly from Mtr * Rate.
   const paperStats = useMemo(() => {
-    const stats: Record<string, { opnQty: number; opnAmt: number; purQty: number; purAmt: number; adjQty: number; adjAmt: number; conQty: number; conAmt: number; cloQty: number; cloAmt: number }> = {
-      "Semi Kraft": { opnQty: 0, opnAmt: 0, purQty: 0, purAmt: 0, adjQty: 0, adjAmt: 0, conQty: 0, conAmt: 0, cloQty: 0, cloAmt: 0 },
-      "Virgin Kraft": { opnQty: 0, opnAmt: 0, purQty: 0, purAmt: 0, adjQty: 0, adjAmt: 0, conQty: 0, conAmt: 0, cloQty: 0, cloAmt: 0 },
-      "Chennai": { opnQty: 0, opnAmt: 0, purQty: 0, purAmt: 0, adjQty: 0, adjAmt: 0, conQty: 0, conAmt: 0, cloQty: 0, cloAmt: 0 },
-      "Others": { opnQty: 0, opnAmt: 0, purQty: 0, purAmt: 0, adjQty: 0, adjAmt: 0, conQty: 0, conAmt: 0, cloQty: 0, cloAmt: 0 },
+    type PaperBucket = {
+      opnQty: number; opnAmt: number; opnMtr: number;
+      purQty: number; purAmt: number; purMtr: number;
+      adjQty: number; adjAmt: number; adjMtr: number;
+      conQty: number; conAmt: number; conMtr: number;
+      cloQty: number; cloAmt: number; cloMtr: number;
+      isMtrCategory?: boolean;
+    };
+    const makeBucket = (isMtrCategory = false): PaperBucket => ({
+      opnQty: 0, opnAmt: 0, opnMtr: 0,
+      purQty: 0, purAmt: 0, purMtr: 0,
+      adjQty: 0, adjAmt: 0, adjMtr: 0,
+      conQty: 0, conAmt: 0, conMtr: 0,
+      cloQty: 0, cloAmt: 0, cloMtr: 0,
+      isMtrCategory,
+    });
+    const stats: Record<string, PaperBucket> = {
+      "Semi Kraft": makeBucket(false),
+      "Virgin Kraft": makeBucket(false),
+      "Chennai": makeBucket(false),
+      "Others": makeBucket(false),
+      "HDPE": makeBucket(true),
     };
 
     const reelMap = new Map<string, { type: string; rate: number; isHdpe: boolean; reelSize: number }>();
@@ -568,7 +586,8 @@ export default function MR() {
       let type = "Semi Kraft";
       const pt = (r.paperType || '').toLowerCase();
       const isHdpe = pt.trim() === 'hdpe';
-      if (pt.includes('virgin') || pt.includes('vk')) type = "Virgin Kraft";
+      if (isHdpe) type = "HDPE";
+      else if (pt.includes('virgin') || pt.includes('vk')) type = "Virgin Kraft";
       else if (pt.includes('chennai') || pt.includes('duplex')) type = "Chennai";
       else if (pt.includes('other')) type = "Others";
       else if (pt.includes('sk') || pt.includes('semi')) type = "Semi Kraft";
@@ -587,6 +606,7 @@ export default function MR() {
       const date = txn.date;
       const rawQty = Number(txn.quantity) || 0;
       const qty = reelInfo.isHdpe && reelInfo.reelSize > 0 ? hdpeMtrToKg(rawQty, reelInfo.reelSize) : rawQty;
+      const mtr = reelInfo.isHdpe ? rawQty : 0;
       const amt = rawQty * rate;
 
       const isAuditTxn = (txn.notes || '').toLowerCase().includes('audit');
@@ -594,9 +614,11 @@ export default function MR() {
       if (date < monthStart) {
         if (txn.type === 'INWARD') {
           stats[type].opnQty += qty;
+          stats[type].opnMtr += mtr;
           stats[type].opnAmt += amt;
         } else if (txn.type === 'OUTWARD' || txn.type === 'ALLOCATION') {
           stats[type].opnQty -= qty;
+          stats[type].opnMtr -= mtr;
           stats[type].opnAmt -= amt;
         }
       } else if (date >= monthStart && date < monthEnd) {
@@ -604,18 +626,22 @@ export default function MR() {
           // Physical Stock Audit adjustments are tracked separately and excluded from supplier purchases
           if (txn.type === 'INWARD') {
             stats[type].adjQty += qty;
+            stats[type].adjMtr += mtr;
             stats[type].adjAmt += amt;
           } else if (txn.type === 'OUTWARD') {
             stats[type].adjQty -= qty;
+            stats[type].adjMtr -= mtr;
             stats[type].adjAmt -= amt;
           }
         } else {
           // Genuine supplier purchase
           if (txn.type === 'INWARD') {
             stats[type].purQty += qty;
+            stats[type].purMtr += mtr;
             stats[type].purAmt += amt;
           } else if (txn.type === 'OUTWARD' || txn.type === 'ALLOCATION') {
             stats[type].conQty += qty;
+            stats[type].conMtr += mtr;
             stats[type].conAmt += amt;
           }
         }
@@ -642,6 +668,7 @@ export default function MR() {
       if (manualConAmt !== undefined) stats[type].conAmt = manualConAmt;
 
       stats[type].cloQty = stats[type].opnQty + stats[type].purQty + stats[type].adjQty - stats[type].conQty;
+      stats[type].cloMtr = stats[type].opnMtr + stats[type].purMtr + stats[type].adjMtr - stats[type].conMtr;
       stats[type].cloAmt = stats[type].opnAmt + stats[type].purAmt + stats[type].adjAmt - stats[type].conAmt;
     });
 
@@ -649,7 +676,8 @@ export default function MR() {
   }, [reels, reelTxns, currentMonth, manualData]);
 
   const paperTotals = useMemo(() => {
-    return Object.values(paperStats).reduce((acc, curr) => ({
+    const hdpe = paperStats['HDPE'];
+    const totals = Object.values(paperStats).reduce((acc, curr) => ({
       opnQty: acc.opnQty + curr.opnQty,
       opnAmt: acc.opnAmt + curr.opnAmt,
       purQty: acc.purQty + curr.purQty,
@@ -661,6 +689,21 @@ export default function MR() {
       cloQty: acc.cloQty + curr.cloQty,
       cloAmt: acc.cloAmt + curr.cloAmt,
     }), { opnQty: 0, opnAmt: 0, purQty: 0, purAmt: 0, adjQty: 0, adjAmt: 0, conQty: 0, conAmt: 0, cloQty: 0, cloAmt: 0 });
+    return {
+      ...totals,
+      opnPaperKg: totals.opnQty - (hdpe?.opnQty || 0),
+      opnHdpeMtr: hdpe?.opnMtr || 0,
+      opnHdpeKg: hdpe?.opnQty || 0,
+      purPaperKg: totals.purQty - (hdpe?.purQty || 0),
+      purHdpeMtr: hdpe?.purMtr || 0,
+      purHdpeKg: hdpe?.purQty || 0,
+      conPaperKg: totals.conQty - (hdpe?.conQty || 0),
+      conHdpeMtr: hdpe?.conMtr || 0,
+      conHdpeKg: hdpe?.conQty || 0,
+      cloPaperKg: totals.cloQty - (hdpe?.cloQty || 0),
+      cloHdpeMtr: hdpe?.cloMtr || 0,
+      cloHdpeKg: hdpe?.cloQty || 0,
+    };
   }, [paperStats]);
 
   const allParties = useMemo(() => {
@@ -1560,6 +1603,11 @@ export default function MR() {
                   </div>
                   <div className="text-xs text-slate-600 font-semibold mt-0.5">
                     Operational Expenses (₹ {formatINR(totalExpenses)}) ÷ Paper Consumption ({formatINR(paperTotals.conQty)} Kg)
+                    {paperTotals.conHdpeMtr > 0 && (
+                      <span className="ml-1.5 text-[11px] text-indigo-700 font-bold">
+                        [Paper: {formatINR(paperTotals.conPaperKg)} Kg + HDPE: {formatINR(paperTotals.conHdpeMtr)} Mtr ({formatINR(paperTotals.conHdpeKg)} Kg)]
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1620,46 +1668,80 @@ export default function MR() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 print:divide-slate-300">
-                {Object.entries(paperStats).map(([type, stats]) => (
-                  <tr key={type} className="hover:bg-slate-50/80 transition-colors group">
+                {Object.entries(paperStats).map(([type, stats]) => {
+                  const renderQty = (kgVal: number, mtrVal: number, signed = false) => {
+                    if (stats.isMtrCategory) {
+                      const prefix = signed && mtrVal > 0 ? '+' : '';
+                      return (
+                        <>
+                          <div>{prefix}{formatINR(mtrVal)} Mtr</div>
+                          <div className="text-[10px] font-normal text-slate-500">
+                            (≈ {signed && kgVal > 0 ? '+' : ''}{formatINR(kgVal)} Kg)
+                          </div>
+                        </>
+                      );
+                    }
+                    const prefix = signed && kgVal > 0 ? '+' : '';
+                    return `${prefix}${formatINR(kgVal)}`;
+                  };
+                  const hasAdj = stats.isMtrCategory ? (stats.adjMtr !== 0 || stats.adjQty !== 0) : stats.adjQty !== 0;
+
+                  return (
+                  <tr key={type} className={`hover:bg-slate-50/80 transition-colors group ${stats.isMtrCategory ? "bg-cyan-50/30" : ""}`}>
                     <td className="px-4 py-3 font-bold text-slate-800 flex items-center gap-2 print:py-1">
-                      <span className="w-2 h-2 rounded-full bg-indigo-500 print:hidden"></span>
-                      {type}
+                      <span className={`w-2 h-2 rounded-full print:hidden ${stats.isMtrCategory ? "bg-cyan-600" : "bg-indigo-500"}`}></span>
+                      <span>{type}</span>
+                      {stats.isMtrCategory && (
+                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-100 text-cyan-800 font-bold">Mtr (Kg)</span>
+                      )}
                     </td>
-                    <td className="px-3 py-3 text-right text-slate-600 border-l border-slate-100 print:py-1">{formatINR(stats.opnQty)}</td>
+                    <td className="px-3 py-3 text-right text-slate-600 border-l border-slate-100 print:py-1">{renderQty(stats.opnQty, stats.opnMtr)}</td>
                     <td className="px-3 py-3 text-right text-slate-700 border-r border-slate-100 font-medium print:py-1">₹ {formatINR(stats.opnAmt)}</td>
                     <td 
                       className="px-3 py-3 text-right text-indigo-600 font-bold print:py-1 cursor-pointer hover:text-indigo-800 hover:underline hover:bg-indigo-50/50 transition-colors"
                       onClick={() => setSelectedPaperTypeForModal(type)}
                       title={`Click to view ${type} purchase details`}
                     >
-                      {formatINR(stats.purQty)}
+                      {renderQty(stats.purQty, stats.purMtr)}
                     </td>
                     <td className="px-3 py-3 text-right text-slate-700 border-r border-slate-100 font-medium print:py-1">₹ {formatINR(stats.purAmt)}</td>
                     <td className="px-3 py-3 text-right bg-amber-50/20 text-amber-700 font-semibold print:py-1">
-                      {stats.adjQty === 0 ? '-' : `${stats.adjQty > 0 ? '+' : ''}${formatINR(stats.adjQty)}`}
+                      {!hasAdj ? '-' : renderQty(stats.adjQty, stats.adjMtr, true)}
                     </td>
                     <td className="px-3 py-3 text-right bg-amber-50/20 text-amber-900 border-r border-slate-100 font-bold print:py-1">
                       {stats.adjAmt === 0 ? '-' : `${stats.adjAmt > 0 ? '+₹ ' : '-₹ '}${formatINR(Math.abs(stats.adjAmt))}`}
                     </td>
-                    <td className="px-3 py-3 text-right text-indigo-700 font-semibold bg-indigo-50/20 print:py-1">{formatINR(stats.conQty)}</td>
+                    <td className="px-3 py-3 text-right text-indigo-700 font-semibold bg-indigo-50/20 print:py-1">{renderQty(stats.conQty, stats.conMtr)}</td>
                     <td className="px-3 py-3 text-right text-indigo-900 font-bold bg-indigo-50/20 border-r border-slate-100 print:py-1">₹ {formatINR(stats.conAmt)}</td>
-                    <td className="px-3 py-3 text-right text-slate-700 font-semibold print:py-1">{formatINR(stats.cloQty)}</td>
+                    <td className="px-3 py-3 text-right text-slate-700 font-semibold print:py-1">{renderQty(stats.cloQty, stats.cloMtr)}</td>
                     <td className="px-3 py-3 text-right text-slate-900 font-bold print:py-1">₹ {formatINR(stats.cloAmt)}</td>
                   </tr>
-                ))}
+                  );
+                })}
                 
                 {/* SUMMARY TOTAL ROW */}
                 <tr className="bg-slate-900 text-white font-bold border-t-2 border-slate-800 print:bg-slate-200 print:text-slate-900">
                   <td className="px-4 py-3 uppercase tracking-wider text-xs font-black text-indigo-300 print:text-slate-900 print:py-1">Total Paper Inventory</td>
-                  <td className="px-3 py-3 text-right text-slate-300 border-l border-slate-800 print:text-slate-900 print:py-1">{formatINR(paperTotals.opnQty)}</td>
+                  <td className="px-3 py-3 text-right text-slate-300 border-l border-slate-800 print:text-slate-900 print:py-1">
+                    <div>{formatINR(paperTotals.opnQty)} Kg</div>
+                    {paperTotals.opnHdpeMtr > 0 && (
+                      <div className="text-[10px] font-normal text-slate-400 print:text-slate-600">
+                        {formatINR(paperTotals.opnPaperKg)} Kg + {formatINR(paperTotals.opnHdpeMtr)} Mtr ({formatINR(paperTotals.opnHdpeKg)} Kg)
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-3 text-right text-white border-r border-slate-800 print:text-slate-900 print:py-1">₹ {formatINR(paperTotals.opnAmt)}</td>
                   <td 
                     className="px-3 py-3 text-right text-indigo-300 font-bold print:text-slate-900 print:py-1 cursor-pointer hover:text-indigo-100 hover:underline transition-colors"
                     onClick={() => setShowTotalPurchaseModal(true)}
                     title="Click to view supplier-wise purchase breakdown"
                   >
-                    {formatINR(paperTotals.purQty)}
+                    <div>{formatINR(paperTotals.purQty)} Kg</div>
+                    {paperTotals.purHdpeMtr > 0 && (
+                      <div className="text-[10px] font-normal text-indigo-200/80 print:text-slate-600">
+                        {formatINR(paperTotals.purPaperKg)} Kg + {formatINR(paperTotals.purHdpeMtr)} Mtr ({formatINR(paperTotals.purHdpeKg)} Kg)
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-3 text-right text-white border-r border-slate-800 print:text-slate-900 print:py-1">₹ {formatINR(paperTotals.purAmt)}</td>
                   <td className="px-3 py-3 text-right text-amber-300 font-bold print:text-slate-900 print:py-1">
@@ -1668,9 +1750,23 @@ export default function MR() {
                   <td className="px-3 py-3 text-right text-amber-200 border-r border-slate-800 font-bold print:text-slate-900 print:py-1">
                     {paperTotals.adjAmt === 0 ? '-' : `${paperTotals.adjAmt > 0 ? '+₹ ' : '-₹ '}${formatINR(Math.abs(paperTotals.adjAmt))}`}
                   </td>
-                  <td className="px-3 py-3 text-right text-indigo-300 print:text-slate-900 print:py-1">{formatINR(paperTotals.conQty)}</td>
+                  <td className="px-3 py-3 text-right text-indigo-300 print:text-slate-900 print:py-1">
+                    <div>{formatINR(paperTotals.conQty)} Kg</div>
+                    {paperTotals.conHdpeMtr > 0 && (
+                      <div className="text-[10px] font-normal text-indigo-200/80 print:text-slate-600">
+                        {formatINR(paperTotals.conPaperKg)} Kg + {formatINR(paperTotals.conHdpeMtr)} Mtr ({formatINR(paperTotals.conHdpeKg)} Kg)
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-3 text-right text-indigo-200 border-r border-slate-800 font-black print:text-slate-900 print:py-1">₹ {formatINR(paperTotals.conAmt)}</td>
-                  <td className="px-3 py-3 text-right text-slate-300 print:text-slate-900 print:py-1">{formatINR(paperTotals.cloQty)}</td>
+                  <td className="px-3 py-3 text-right text-slate-300 print:text-slate-900 print:py-1">
+                    <div>{formatINR(paperTotals.cloQty)} Kg</div>
+                    {paperTotals.cloHdpeMtr > 0 && (
+                      <div className="text-[10px] font-normal text-slate-400 print:text-slate-600">
+                        {formatINR(paperTotals.cloPaperKg)} Kg + {formatINR(paperTotals.cloHdpeMtr)} Mtr ({formatINR(paperTotals.cloHdpeKg)} Kg)
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 py-3 text-right text-emerald-400 font-black print:text-slate-900 print:py-1">₹ {formatINR(paperTotals.cloAmt)}</td>
                 </tr>
               </tbody>
@@ -2094,6 +2190,10 @@ export default function MR() {
                       <td className="px-2 py-1 text-indigo-950">Raw Material Inventory: Others Paper</td>
                       <td className="px-2 py-1 text-right font-black text-indigo-950">₹ {formatINR(paperStats['Others']?.cloAmt || 0)}</td>
                     </tr>
+                    <tr className="bg-indigo-50/70 font-semibold">
+                      <td className="px-2 py-1 text-indigo-950">Raw Material Inventory: HDPE Film Rolls</td>
+                      <td className="px-2 py-1 text-right font-black text-indigo-950">₹ {formatINR(paperStats['HDPE']?.cloAmt || 0)}</td>
+                    </tr>
                     <tr>
                       <td className="px-2 py-1 text-slate-700">Other Raw Materials & Consumables</td>
                       <td className="px-2 py-1 text-right font-bold text-slate-900">₹ {formatINR(rmStockValue)}</td>
@@ -2142,9 +2242,13 @@ export default function MR() {
                   <span className="text-indigo-900 font-semibold">Raw Material Inventory: Duplex Paper</span>
                   <span className="font-black text-indigo-900">₹ {formatINR(paperStats['Chennai']?.cloAmt || 0)}</span>
                 </div>
-                <div className="flex justify-between items-center py-1.5 border-b border-slate-100 bg-indigo-50/40 px-3 mb-1 rounded-b">
+                <div className="flex justify-between items-center py-1.5 border-b border-slate-100 bg-indigo-50/40 px-3">
                   <span className="text-indigo-900 font-semibold">Raw Material Inventory: Others Paper</span>
                   <span className="font-black text-indigo-900">₹ {formatINR(paperStats['Others']?.cloAmt || 0)}</span>
+                </div>
+                <div className="flex justify-between items-center py-1.5 border-b border-slate-100 bg-indigo-50/40 px-3 mb-1 rounded-b">
+                  <span className="text-indigo-900 font-semibold">Raw Material Inventory: HDPE Film Rolls</span>
+                  <span className="font-black text-indigo-900">₹ {formatINR(paperStats['HDPE']?.cloAmt || 0)}</span>
                 </div>
                 <div className="flex justify-between items-center py-1.5 px-3">
                   <span className="text-slate-600 font-medium">Other Raw Materials & Consumables</span>

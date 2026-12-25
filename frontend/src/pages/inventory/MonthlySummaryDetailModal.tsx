@@ -5,6 +5,7 @@ import {
   CheckCircle2, Layers, AlertCircle, Eye, Info
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { hdpeMtrToKg } from '../../lib/corrugationUtils';
 
 interface MonthlySummaryDetailModalProps {
   isOpen: boolean;
@@ -42,13 +43,15 @@ export default function MonthlySummaryDetailModal({
     return map;
   }, [reels]);
 
-  // Filter transactions for this date and type
+  // Filter transactions for this date and type (excluding audit adjustments & deleted/archived reels)
   const matchingTransactions = useMemo(() => {
     if (!isOpen) return [];
 
     return transactions.filter(tx => {
       if (tx.type !== type) return false;
       if (!tx.date) return false;
+      if ((tx.notes || '').toLowerCase().includes('audit')) return false;
+      if (!reelMap.has(tx.reelId)) return false;
 
       if (date === 'TOTAL') {
         if (monthTitle && !tx.date.startsWith(monthTitle)) return false;
@@ -57,7 +60,7 @@ export default function MonthlySummaryDetailModal({
 
       return tx.date.startsWith(date);
     });
-  }, [isOpen, transactions, type, date, monthTitle]);
+  }, [isOpen, transactions, type, date, monthTitle, reelMap]);
 
   // Group transactions BY UNIQUE REEL so each reel used in that weight is shown clearly once
   const reelRows = useMemo(() => {
@@ -132,19 +135,32 @@ export default function MonthlySummaryDetailModal({
     });
   }, [reelRows, search, paperTypeFilter]);
 
-  // Aggregate totals separated by Kg vs Mtr (HDPE)
-  const { totalKgSum, totalMtrSum } = useMemo(() => {
+  // Aggregate totals separated by Kg vs Mtr (HDPE) with equivalent Kg in bracket
+  const { totalKgSum, totalMtrSum, totalHdpeKgSum } = useMemo(() => {
     let kg = 0;
     let mtr = 0;
+    let hdpeKg = 0;
     filteredRows.forEach(r => {
-      if (r.paperType === 'HDPE') mtr += r.consumedWeightOnDate;
-      else kg += r.consumedWeightOnDate;
+      if (r.paperType === 'HDPE') {
+        mtr += r.consumedWeightOnDate;
+        if (r.reelSize && r.reelSize > 0) {
+          hdpeKg += hdpeMtrToKg(r.consumedWeightOnDate, r.reelSize);
+        }
+      } else {
+        kg += r.consumedWeightOnDate;
+      }
     });
-    return { totalKgSum: Math.round(kg * 10) / 10, totalMtrSum: Math.round(mtr * 10) / 10 };
+    return {
+      totalKgSum: Math.round(kg * 10) / 10,
+      totalMtrSum: Math.round(mtr * 10) / 10,
+      totalHdpeKgSum: Math.round(hdpeKg * 10) / 10,
+    };
   }, [filteredRows]);
   const formatDualTotal = (sign: '+' | '-') => {
-    if (totalMtrSum > 0 && totalKgSum > 0) return `${sign}${totalKgSum.toLocaleString()} Kg / ${sign}${totalMtrSum.toLocaleString()} Mtr`;
-    if (totalMtrSum > 0) return `${sign}${totalMtrSum.toLocaleString()} Mtr`;
+    if (totalMtrSum > 0 && totalKgSum > 0) {
+      return `${sign}${totalKgSum.toLocaleString()} Kg + ${sign}${totalMtrSum.toLocaleString()} Mtr (≈ ${totalHdpeKgSum.toLocaleString()} Kg)`;
+    }
+    if (totalMtrSum > 0) return `${sign}${totalMtrSum.toLocaleString()} Mtr (≈ ${totalHdpeKgSum.toLocaleString()} Kg)`;
     return `${sign}${totalKgSum.toLocaleString()} Kg`;
   };
 
@@ -288,9 +304,9 @@ export default function MonthlySummaryDetailModal({
               <span>{isOutward ? 'Total Consumed:' : 'Total Inward:'}</span>
               <span className="font-black text-lg">
                 {totalMtrSum > 0 && totalKgSum > 0
-                  ? `${totalKgSum.toLocaleString()} Kg + ${totalMtrSum.toLocaleString()} Mtr`
+                  ? `${totalKgSum.toLocaleString()} Kg + ${totalMtrSum.toLocaleString()} Mtr HDPE (≈ ${totalHdpeKgSum.toLocaleString()} Kg)`
                   : totalMtrSum > 0
-                  ? `${totalMtrSum.toLocaleString()} Mtr`
+                  ? `${totalMtrSum.toLocaleString()} Mtr (≈ ${totalHdpeKgSum.toLocaleString()} Kg)`
                   : `${totalKgSum.toLocaleString()} Kg`}
               </span>
             </div>
@@ -427,7 +443,10 @@ export default function MonthlySummaryDetailModal({
                         }`}
                         title="Click to view initial weight & date-wise outward details for this reel"
                       >
-                        <span>{isOutward ? `-${row.consumedWeightOnDate.toLocaleString()} ${rowUnit}` : `+${row.consumedWeightOnDate.toLocaleString()} ${rowUnit}`}</span>
+                        <span>
+                          {isOutward ? `-${row.consumedWeightOnDate.toLocaleString()} ${rowUnit}` : `+${row.consumedWeightOnDate.toLocaleString()} ${rowUnit}`}
+                          {row.paperType === 'HDPE' && row.reelSize ? ` (≈ ${hdpeMtrToKg(row.consumedWeightOnDate, row.reelSize)} Kg)` : ''}
+                        </span>
                         <span className="text-[10px] opacity-75">↗</span>
                       </button>
                     </td>
