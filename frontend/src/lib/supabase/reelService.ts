@@ -1,5 +1,6 @@
 import { supabase } from './config';
 import { logActivity } from './activityLogService';
+import { autoReceiveOrdersForInwardedSpecs } from './reorderLevelService';
 
 export interface Reel {
   id?: string;
@@ -419,6 +420,47 @@ export const getReelTransactions = async (): Promise<ReelTransaction[]> => {
   return allData.map((row) => mapReelTransactionRow(row as unknown as ReelTransactionRow));
 };
 
+/**
+ * Lightweight OUTWARD-only transaction query (omits raw_data JSON blob)
+ * used by Reorder Watch & Startup Critical Alert Modal to minimize Supabase egress
+ * while preserving 100% identical qty/spec/jobCardId calculations.
+ */
+export const getLightweightOutwardTxnsInRange = async (
+  startDate: string,
+  endDate: string
+): Promise<ReelTransaction[]> => {
+  let allData: any[] = [];
+  let from = 0;
+  const step = 1000;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('reel_transactions')
+      .select('firestore_document_id, reel_id, reel_number, type, quantity, job_card_id, notes, transaction_date, is_archived')
+      .eq('is_archived', false)
+      .eq('type', 'OUTWARD')
+      .gte('transaction_date', startDate)
+      .lt('transaction_date', endDate)
+      .range(from, from + step - 1);
+
+    if (error) {
+      console.error('Error fetching lightweight outward reel transactions:', error);
+      throw error;
+    }
+
+    if (data && data.length > 0) {
+      allData = allData.concat(data);
+    }
+
+    if (!data || data.length < step) {
+      break;
+    }
+    from += step;
+  }
+
+  return allData.map((row) => mapReelTransactionRow(row as unknown as ReelTransactionRow));
+};
+
 export const getReelTransactionsInRange = async (
   startDate: string,
   endDate: string,
@@ -597,6 +639,22 @@ export const createBulkInwardReels = async (
 
   if (data !== true) {
     throw new Error('Bulk reel inward RPC did not complete successfully.');
+  }
+
+  try {
+    await autoReceiveOrdersForInwardedSpecs(
+      rows
+        .filter((row) => toNumber(row.weight) > 0)
+        .map((row) => ({
+          paperType: row.paperType,
+          reelSize: row.size,
+          bf: row.bf,
+          gsm: row.gsm,
+        })),
+      user
+    );
+  } catch (err) {
+    console.warn('Auto-receive mill orders after inward skipped:', err);
   }
 
   return { successCount: normalizedRows.length };

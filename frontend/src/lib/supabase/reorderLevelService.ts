@@ -307,3 +307,62 @@ export async function updateMillPaperOrderStatus(
     user
   );
 }
+
+/**
+ * Automatically marks pending ORDERED mill orders for inwarded specs as RECEIVED
+ * when reels are purchased/inwarded in Reel Inventory (no manual Recd click needed).
+ */
+export async function autoReceiveOrdersForInwardedSpecs(
+  inwardSpecs: Array<{
+    paperType?: string | null;
+    reelSize?: number | string | null;
+    bf?: string | number | null;
+    gsm?: number | string | null;
+  }>,
+  user: string = 'System'
+): Promise<number> {
+  if (!inwardSpecs || inwardSpecs.length === 0) return 0;
+
+  const inwardKeys = new Set<string>();
+  inwardSpecs.forEach((s) => {
+    const key = buildReelSpecKey(s.paperType, s.reelSize, s.bf, s.gsm);
+    if (key) inwardKeys.add(key);
+  });
+  if (inwardKeys.size === 0) return 0;
+
+  const current = await getReorderConfig();
+  const hasMatchingActive = current.millOrders.some(
+    (o) => o.status === 'ORDERED' && inwardKeys.has(o.specKey)
+  );
+  if (!hasMatchingActive) return 0;
+
+  const now = new Date().toISOString();
+  let receivedCount = 0;
+  const labels: string[] = [];
+
+  const nextOrders = current.millOrders.map((o) => {
+    if (o.status === 'ORDERED' && inwardKeys.has(o.specKey)) {
+      receivedCount++;
+      labels.push(formatReelSpecLabel(o));
+      return {
+        ...o,
+        status: 'RECEIVED' as const,
+        remarks: o.remarks ? `${o.remarks} | Auto-received on IN` : 'Auto-received on Reel Inward',
+        updatedAt: now,
+        updatedBy: user || 'System',
+      };
+    }
+    return o;
+  });
+
+  if (receivedCount > 0) {
+    await persistReorderConfig(
+      { ...current, millOrders: nextOrders },
+      `Auto-cleared ${receivedCount} Mill Order(s) on Reel Inward: ${Array.from(new Set(labels)).join(', ')}`,
+      'AUTO_INWARD_RECEIVE',
+      user
+    );
+  }
+
+  return receivedCount;
+}

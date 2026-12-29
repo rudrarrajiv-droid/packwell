@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { getReels, getReelTransactionsInRange } from '../../lib/supabase/reelService';
+import { getReels, getLightweightOutwardTxnsInRange } from '../../lib/supabase/reelService';
 import { getProducts } from '../../lib/supabase/productService';
 import { getPurchaseOrders } from '../../lib/supabase/purchaseOrderService';
 import { getFinishGoods } from '../../lib/supabase/finishGoodService';
@@ -56,7 +56,7 @@ export default function ReorderWatchTab() {
   const queryClient = useQueryClient();
 
   const [subView, setSubView] = useState<'WATCHLIST' | 'ANALYZER'>('WATCHLIST');
-  const [watchFilter, setWatchFilter] = useState<'ALL' | 'ALERTS' | 'ORDERED' | 'SAFE'>('ALL');
+  const [watchFilter, setWatchFilter] = useState<'ALL' | 'CRITICAL' | 'ORDERED' | 'SAFE'>('ALL');
   const [paperTypeFilter, setPaperTypeFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -148,7 +148,7 @@ export default function ReorderWatchTab() {
 
   const { data: outwardTxs = [], isLoading: loadingOutward, isFetching: fetchingOutward } = useQuery({
     queryKey: ['reelOutwardWindow', analysisDays, startIso, endIso],
-    queryFn: () => getReelTransactionsInRange(startIso, endIso, ['OUTWARD']),
+    queryFn: () => getLightweightOutwardTxnsInRange(startIso, endIso),
     staleTime: 1000 * 60 * 5,
   });
 
@@ -159,7 +159,6 @@ export default function ReorderWatchTab() {
         summary: {
           configuredCount: 0,
           criticalCount: 0,
-          reorderDueCount: 0,
           orderedCount: 0,
           safeCount: 0,
           totalAlertCount: 0,
@@ -199,15 +198,15 @@ export default function ReorderWatchTab() {
     [analysis.rows, selectedReserveSpecKey]
   );
 
-  // Filtered Watchlist rows
+  // Filtered Watchlist rows — ONLY configured ROL specs, sorted strictly: CRITICAL -> ORDERED -> SAFE
   const watchlistRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return analysis.rows
-      .filter((row) => row.reorderLevel > 0 || row.activeMillOrders.length > 0)
+      .filter((row) => row.reorderLevel > 0)
       .filter((row) => {
         if (paperTypeFilter !== 'ALL' && row.paperType !== paperTypeFilter) return false;
-        if (watchFilter === 'ALERTS' && row.status !== 'CRITICAL' && row.status !== 'REORDER') return false;
-        if (watchFilter === 'ORDERED' && row.status !== 'ORDERED' && row.activeMillOrders.length === 0) return false;
+        if (watchFilter === 'CRITICAL' && row.status !== 'CRITICAL') return false;
+        if (watchFilter === 'ORDERED' && row.status !== 'ORDERED') return false;
         if (watchFilter === 'SAFE' && row.status !== 'SAFE') return false;
         if (q) {
           const matchSpec = row.label.toLowerCase().includes(q) || String(row.reelSize).includes(q);
@@ -223,12 +222,29 @@ export default function ReorderWatchTab() {
       })
       .sort((a, b) => {
         const rank = (s: SpecAnalysisRow['status']) =>
-          s === 'CRITICAL' ? 0 : s === 'REORDER' ? 1 : s === 'ORDERED' ? 2 : s === 'SAFE' ? 3 : 4;
+          s === 'CRITICAL' ? 0 : s === 'ORDERED' ? 1 : s === 'SAFE' ? 2 : 3;
         const diff = rank(a.status) - rank(b.status);
         if (diff !== 0) return diff;
-        return a.projectedBalance - b.projectedBalance;
+        if (a.status === 'CRITICAL' || a.status === 'ORDERED') {
+          return b.shortageQty - a.shortageQty;
+        }
+        return (a.freeStock - a.reorderLevel) - (b.freeStock - b.reorderLevel);
       });
   }, [analysis.rows, paperTypeFilter, watchFilter, searchQuery]);
+
+  // Top High-Runners without ROL yet (auto-shown at top/quick-set so user can easily set ROL)
+  const unconfiguredHighRunners = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return analysis.rows
+      .filter((row) => row.reorderLevel === 0 && row.consumedLastNDays > 0)
+      .filter((row) => {
+        if (paperTypeFilter !== 'ALL' && row.paperType !== paperTypeFilter) return false;
+        if (q && !row.label.toLowerCase().includes(q) && !String(row.reelSize).includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => b.consumedLastNDays - a.consumedLastNDays)
+      .slice(0, 12);
+  }, [analysis.rows, paperTypeFilter, searchQuery]);
 
   // Filtered High-Runner Analyzer rows (sorted by highest consumption in last N days)
   const analyzerRows = useMemo(() => {
@@ -440,19 +456,19 @@ export default function ReorderWatchTab() {
   };
 
   const handleCopyMillOrderList = () => {
-    const dueRows = analysis.rows.filter(
-      (r) => r.reorderLevel > 0 && (r.status === 'CRITICAL' || r.status === 'REORDER')
-    );
+    const dueRows = analysis.rows
+      .filter((r) => r.reorderLevel > 0 && r.status === 'CRITICAL')
+      .sort((a, b) => b.shortageQty - a.shortageQty);
     if (dueRows.length === 0) {
-      alert('No paper specs are currently due for reorder!');
+      alert('No paper specs are currently CRITICAL for reorder!');
       return;
     }
     const lines = [
-      `*PACKWELL INDIA — PAPER REORDER LIST (${new Date().toLocaleDateString('en-IN')})*`,
+      `*PACKWELL INDIA — CRITICAL PAPER REORDER LIST (${new Date().toLocaleDateString('en-IN')})*`,
       '',
       ...dueRows.map((r, i) => {
         const orderQty = r.netSuggestedOrderQty || r.reorderLevel;
-        return `${i + 1}. *${r.label}* → Order: *${orderQty.toLocaleString('en-IN')} ${r.unit}* (Free: ${Math.round(r.freeStock)} | PO Need: ${Math.round(r.openPoNetNeed)} | Proj Bal: ${Math.round(r.projectedBalance)} | ROL: ${r.reorderLevel})`;
+        return `${i + 1}. *${r.label}* → Order: *${orderQty.toLocaleString('en-IN')} ${r.unit}* (Free Stock: ${Math.round(r.freeStock)} | ROL: ${r.reorderLevel} | Short: ${Math.round(r.shortageQty)} ${r.unit})`;
       }),
     ];
     navigator.clipboard?.writeText(lines.join('\n')).then(() => {
@@ -505,24 +521,33 @@ export default function ReorderWatchTab() {
         <div
           onClick={() => {
             setSubView('WATCHLIST');
-            setWatchFilter('ALERTS');
+            setWatchFilter('CRITICAL');
           }}
           className={cn(
             'border rounded-xl p-2.5 shadow-2xs cursor-pointer transition-all',
-            analysis.summary.totalAlertCount > 0
-              ? 'bg-red-50/70 dark:bg-red-950/20 border-red-300 dark:border-red-800 hover:border-red-500'
+            analysis.summary.criticalCount > 0
+              ? 'bg-red-600 text-white border-red-700 hover:bg-red-700'
               : 'bg-background border-border'
           )}
         >
-          <div className="flex items-center justify-between text-xs font-bold uppercase text-red-700 dark:text-red-400">
-            <span>Reorder / Critical Due</span>
+          <div className={cn(
+            'flex items-center justify-between text-xs font-bold uppercase',
+            analysis.summary.criticalCount > 0 ? 'text-white' : 'text-red-700 dark:text-red-400'
+          )}>
+            <span>🚨 Critical Stock (&lt; ROL)</span>
             <AlertTriangle className="w-4 h-4" />
           </div>
-          <p className="text-2xl font-black text-red-600 dark:text-red-400 mt-1">
-            {analysis.summary.totalAlertCount}
+          <p className={cn(
+            'text-2xl font-black mt-1',
+            analysis.summary.criticalCount > 0 ? 'text-white' : 'text-red-600 dark:text-red-400'
+          )}>
+            {analysis.summary.criticalCount}
           </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">
-            {analysis.summary.criticalCount} Critical • {analysis.summary.reorderDueCount} At/Below ROL
+          <p className={cn(
+            'text-[11px] mt-0.5',
+            analysis.summary.criticalCount > 0 ? 'text-red-100 font-semibold' : 'text-muted-foreground'
+          )}>
+            {analysis.summary.criticalCount > 0 ? 'Urgent reorder required!' : 'All configured sizes ordered or safe'}
           </p>
         </div>
 
@@ -540,7 +565,7 @@ export default function ReorderWatchTab() {
           <p className="text-2xl font-black text-blue-700 dark:text-blue-300 mt-1">
             {analysis.summary.orderedCount}
           </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">7–10 day lead-time tracked specs</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Auto-clears to SAFE on Reel Inward (IN)</p>
         </div>
 
         <div
@@ -557,7 +582,7 @@ export default function ReorderWatchTab() {
           <p className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-1">
             {analysis.summary.safeCount}
           </p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">Projected balance above ROL</p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">Free Stock ≥ Set ROL</p>
         </div>
       </div>
 
@@ -621,7 +646,7 @@ export default function ReorderWatchTab() {
           {subView === 'WATCHLIST' && (
             <>
               <div className="inline-flex bg-background rounded-md border border-border p-0.5 text-[11px] font-bold">
-                {(['ALL', 'ALERTS', 'ORDERED', 'SAFE'] as const).map((f) => (
+                {(['ALL', 'CRITICAL', 'ORDERED', 'SAFE'] as const).map((f) => (
                   <button
                     key={f}
                     type="button"
@@ -629,14 +654,20 @@ export default function ReorderWatchTab() {
                     className={cn(
                       'px-2.5 py-1 rounded transition-colors cursor-pointer',
                       watchFilter === f
-                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                        ? f === 'CRITICAL'
+                          ? 'bg-red-600 text-white'
+                          : f === 'ORDERED'
+                          ? 'bg-blue-600 text-white'
+                          : f === 'SAFE'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
                     {f === 'ALL'
                       ? 'All'
-                      : f === 'ALERTS'
-                      ? `Alerts (${analysis.summary.totalAlertCount})`
+                      : f === 'CRITICAL'
+                      ? `Critical (${analysis.summary.criticalCount})`
                       : f === 'ORDERED'
                       ? `Ordered (${analysis.summary.orderedCount})`
                       : `Safe (${analysis.summary.safeCount})`}
@@ -726,15 +757,21 @@ export default function ReorderWatchTab() {
         </div>
       </div>
 
-      {/* Formula Info Banner */}
-      <div className="px-3.5 py-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          <strong>Formula:</strong>{' '}
-          <code>Net PO Need = (Open PO Qty − Regular Free FG) × Layer Weight − Active JC Allocated</code>
-          {' → '}
-          <code>Projected Balance = Free Reel Stock − Net PO Need</code>.
-          Warning triggers when <strong>Projected Balance ≤ Manual ROL</strong>.
-          Order Suggestion = <strong>Shortage + ROL + 7d Avg Buffer − In-Transit Orders</strong>.
+      {/* Simple 3-Mode Rule Banner */}
+      <div className="px-3.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/40 border border-border text-[11px] text-foreground flex flex-wrap items-center justify-between gap-2">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <strong>3-Mode Rule:</strong>
+          <span className="px-1.5 py-0.5 rounded bg-red-600 text-white font-black text-[10px]">🚨 CRITICAL</span>
+          <span>Free Stock &lt; Set ROL (even 1 Kg short)</span>
+          <span>•</span>
+          <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white font-black text-[10px]">🔵 ORDERED</span>
+          <span>Order placed (hides from popup)</span>
+          <span>•</span>
+          <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-black text-[10px]">🟢 SAFE</span>
+          <span>Free Stock ≥ ROL (IN entry auto-clears Ordered → Safe/Critical)</span>
+        </span>
+        <span className="text-[10px] text-muted-foreground">
+          Suggested Order = (ROL − Free Stock) + 7d Avg Consumption Buffer
         </span>
       </div>
 
@@ -744,266 +781,361 @@ export default function ReorderWatchTab() {
           Calculating FG netting, Open PO demand & Reel inventory...
         </div>
       ) : subView === 'WATCHLIST' ? (
-        !hasConfiguredRules && watchlistRows.length === 0 ? (
-          <div className="py-14 px-6 text-center bg-muted/20 border border-dashed border-border rounded-xl space-y-3">
-            <Bell className="w-10 h-10 mx-auto text-amber-500 opacity-80" />
-            <h3 className="text-base font-bold text-foreground">No Reorder Levels Configured Yet</h3>
-            <p className="text-xs text-muted-foreground max-w-lg mx-auto">
-              Switch to <strong>High-Runner Analyzer ({analysisDays}d)</strong> to inspect your top consumed paper sizes & items over the last 60/90/custom days and set Reorder Levels manually, or click <strong>Add Any Size ROL</strong> above.
-            </p>
-            <div className="flex justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setSubView('ANALYZER')}
-                className="px-4 py-2 text-xs font-bold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer flex items-center gap-1.5"
-              >
-                <TrendingUp className="w-4 h-4" />
-                Open High-Runner Analyzer ({analysisDays}d)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCustomRolModal(true)}
-                className="px-4 py-2 text-xs font-bold rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                Add Custom Size ROL
-              </button>
+        <div className="space-y-4">
+          {!hasConfiguredRules && watchlistRows.length === 0 ? (
+            <div className="py-10 px-6 text-center bg-muted/20 border border-dashed border-border rounded-xl space-y-3">
+              <Bell className="w-10 h-10 mx-auto text-amber-500 opacity-80" />
+              <h3 className="text-base font-bold text-foreground">No Reorder Levels Configured Yet</h3>
+              <p className="text-xs text-muted-foreground max-w-lg mx-auto">
+                Neeche <strong>Top High-Runner Sizes</strong> par seedha Reorder Level (ROL) set karein, ya <strong>Add Any Size ROL</strong> par click karein.
+              </p>
+              <div className="flex justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSubView('ANALYZER')}
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer flex items-center gap-1.5"
+                >
+                  <TrendingUp className="w-4 h-4" />
+                  Open Full High-Runner Analyzer ({analysisDays}d)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomRolModal(true)}
+                  className="px-4 py-2 text-xs font-bold rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Custom Size ROL
+                </button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="border border-border rounded-xl overflow-x-auto bg-background">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider border-b border-border">
-                <tr>
-                  <th className="px-2.5 py-2">Paper Spec (Click row for details)</th>
-                  <th className="px-2.5 py-2 text-right">Free Weight</th>
-                  <th className="px-2.5 py-2 text-right">Open PO Need</th>
-                  <th className="px-2.5 py-2 text-right">Projected Bal</th>
-                  <th className="px-2.5 py-2 text-right">Set ROL</th>
-                  <th className="px-2.5 py-2">Status &amp; Mill Orders</th>
-                  <th className="px-2.5 py-2 text-right">Suggested Order</th>
-                  <th className="px-2.5 py-2 text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {watchlistRows.length === 0 ? (
+          ) : (
+            <div className="border border-border rounded-xl overflow-x-auto bg-background shadow-2xs">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider border-b border-border">
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-muted-foreground">
-                      No matching configured specs found for this filter.
-                    </td>
+                    <th className="px-2.5 py-2.5">Paper Spec (Click row for details)</th>
+                    <th className="px-2.5 py-2.5 text-right">Free Stock</th>
+                    <th className="px-2.5 py-2.5 text-right">Set ROL</th>
+                    <th className="px-2.5 py-2.5 text-right">Short / Balance vs ROL</th>
+                    <th className="px-2.5 py-2.5">Status &amp; Mill Order</th>
+                    <th className="px-2.5 py-2.5 text-right">Suggested Order</th>
+                    <th className="px-2.5 py-2.5 text-center">Actions</th>
                   </tr>
-                ) : (
-                  watchlistRows.map((row) => {
-                    const draftVal = rolDrafts[row.specKey] ?? String(row.reorderLevel || '');
-                    const isDirty =
-                      rolDrafts[row.specKey] !== undefined &&
-                      Number(rolDrafts[row.specKey]) !== row.reorderLevel;
-                    const activeItems = row.items.filter((it) => it.openPoQty > 0 || it.freeFgQty > 0);
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {watchlistRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-muted-foreground">
+                        No matching configured specs found for this filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    watchlistRows.map((row) => {
+                      const draftVal = rolDrafts[row.specKey] ?? String(row.reorderLevel || '');
+                      const isDirty =
+                        rolDrafts[row.specKey] !== undefined &&
+                        Number(rolDrafts[row.specKey]) !== row.reorderLevel;
+                      const isCritical = row.status === 'CRITICAL';
+                      const isOrdered = row.status === 'ORDERED';
+                      const surplusQty = Math.max(0, Math.round(row.freeStock - row.reorderLevel));
 
-                    return (
-                      <tr
-                        key={row.specKey}
-                        onClick={() => setSelectedDetailSpecKey(row.specKey)}
-                        className={cn(
-                          'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer group',
-                          row.status === 'CRITICAL' && 'bg-red-500/[0.04]',
-                          row.status === 'REORDER' && 'bg-amber-500/[0.05]',
-                          row.status === 'ORDERED' && 'bg-blue-500/[0.03]'
-                        )}
-                      >
-                        <td className="px-2.5 py-1.5 whitespace-nowrap">
-                          <div className="font-bold text-foreground flex items-center gap-1">
-                            <span>{row.label}</span>
-                            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-indigo-600 transition-colors" />
-                          </div>
-                          <div className="text-[10px] leading-tight text-muted-foreground">
-                            {row.reelCount} reel(s) • {activeItems.length} item(s)
-                            {row.alternatePlusOneStock > 0 && (
-                              <span className="text-orange-600 font-semibold">
-                                {' '}• +1&quot;: {Math.round(row.alternatePlusOneStock).toLocaleString('en-IN')}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                          <div className="font-black text-emerald-700 dark:text-emerald-400">
-                            {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
-                          </div>
-                          <div className="text-[10px] leading-tight text-muted-foreground flex items-center justify-end gap-1">
-                            <span>Phys: {Math.round(row.physicalStock).toLocaleString('en-IN')} •</span>
-                            {renderReservePill(row, true)}
-                          </div>
-                        </td>
-
-                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                          <div className="font-bold text-foreground">
-                            {Math.round(row.openPoNetNeed).toLocaleString('en-IN')} {row.unit}
-                          </div>
-                          <div className="text-[10px] leading-tight text-muted-foreground">
-                            {row.openPoCount} PO{row.openPoCount === 1 ? '' : 's'} • FG: {row.totalItemFreeFgBoxes.toLocaleString('en-IN')}
-                          </div>
-                        </td>
-
-                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                          <div
-                            className={cn(
-                              'font-black',
-                              row.projectedBalance < 0
-                                ? 'text-red-600'
-                                : row.projectedBalance <= row.reorderLevel
-                                ? 'text-amber-700 dark:text-amber-400'
-                                : 'text-emerald-700 dark:text-emerald-400'
-                            )}
-                          >
-                            {Math.round(row.projectedBalance).toLocaleString('en-IN')} {row.unit}
-                          </div>
-                          <div className="text-[10px] leading-tight text-muted-foreground">
-                            {row.orderedInTransitQty > 0 ? (
-                              <span className="text-blue-600 font-semibold">
-                                +Ord: {Math.round(row.projectedBalanceWithOrders).toLocaleString('en-IN')} {row.unit}
-                              </span>
-                            ) : (
-                              <span>ROL: {row.reorderLevel.toLocaleString('en-IN')} {row.unit}</span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td
-                          className="px-2.5 py-1.5 text-right whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
+                      return (
+                        <tr
+                          key={row.specKey}
+                          onClick={() => setSelectedDetailSpecKey(row.specKey)}
+                          className={cn(
+                            'transition-colors cursor-pointer group',
+                            isCritical
+                              ? 'bg-red-600 text-white hover:bg-red-700 border-b border-red-400/50'
+                              : isOrdered
+                              ? 'bg-blue-50/70 dark:bg-blue-950/25 hover:bg-blue-100/60 border-l-4 border-l-blue-600'
+                              : 'hover:bg-emerald-50/40 dark:hover:bg-emerald-950/15 border-l-4 border-l-emerald-500'
+                          )}
                         >
-                          <div className="inline-flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              value={draftVal}
-                              onChange={(e) =>
-                                setRolDrafts((prev) => ({ ...prev, [row.specKey]: e.target.value }))
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleSaveInlineRol(row, draftVal);
-                              }}
-                              className="w-20 px-2 py-0.5 text-xs font-bold text-right rounded border border-input bg-background"
-                            />
-                            {isDirty && (
+                          <td className="px-2.5 py-2 whitespace-nowrap">
+                            <div className={cn('font-black flex items-center gap-1', isCritical ? 'text-white' : 'text-foreground')}>
+                              <span>{row.label}</span>
+                              <ChevronRight className={cn('w-3.5 h-3.5 transition-colors', isCritical ? 'text-white/80' : 'text-muted-foreground/60 group-hover:text-indigo-600')} />
+                            </div>
+                            <div className={cn('text-[10px] leading-tight', isCritical ? 'text-red-100' : 'text-muted-foreground')}>
+                              {row.reelCount} reel(s) • {analysisDays}d used: {Math.round(row.consumedLastNDays).toLocaleString('en-IN')} {row.unit}
+                              {row.alternatePlusOneStock > 0 && (
+                                <span className={cn('font-semibold', isCritical ? 'text-amber-200' : 'text-orange-600')}>
+                                  {' '}• +1&quot;: {Math.round(row.alternatePlusOneStock).toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                            <div className={cn('font-black text-sm', isCritical ? 'text-white' : 'text-emerald-700 dark:text-emerald-400')}>
+                              {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
+                            </div>
+                            <div className={cn('text-[10px] leading-tight flex items-center justify-end gap-1', isCritical ? 'text-red-100' : 'text-muted-foreground')}>
+                              <span>Phys: {Math.round(row.physicalStock).toLocaleString('en-IN')} •</span>
+                              {renderReservePill(row, true)}
+                            </div>
+                          </td>
+
+                          <td
+                            className="px-2.5 py-2 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setRolDrafts((prev) => ({ ...prev, [row.specKey]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveInlineRol(row, draftVal);
+                                }}
+                                className={cn(
+                                  'w-20 px-2 py-0.5 text-xs font-bold text-right rounded border',
+                                  isCritical
+                                    ? 'bg-white text-slate-900 border-white'
+                                    : 'border-input bg-background text-foreground'
+                                )}
+                              />
+                              {isDirty && (
+                                <button
+                                  type="button"
+                                  disabled={savingSpecKey === row.specKey}
+                                  onClick={() => handleSaveInlineRol(row, draftVal)}
+                                  className={cn(
+                                    'px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer',
+                                    isCritical
+                                      ? 'bg-white text-red-700 hover:bg-red-50'
+                                      : 'bg-blue-600 text-white hover:bg-blue-700'
+                                  )}
+                                >
+                                  {savingSpecKey === row.specKey ? '...' : 'Save'}
+                                </button>
+                              )}
+                            </div>
+                            <div className={cn('text-[10px] leading-tight', isCritical ? 'text-red-100' : 'text-muted-foreground')}>{row.unit}</div>
+                          </td>
+
+                          <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                            {row.shortageQty > 0 ? (
+                              <>
+                                <div className={cn('font-black', isCritical ? 'text-white' : 'text-blue-700 dark:text-blue-300')}>
+                                  -{Math.round(row.shortageQty).toLocaleString('en-IN')} {row.unit}
+                                </div>
+                                <div className={cn('text-[10px] leading-tight', isCritical ? 'text-red-100 font-semibold' : 'text-muted-foreground')}>
+                                  Below ROL ({row.reorderLevel.toLocaleString('en-IN')})
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="font-black text-emerald-700 dark:text-emerald-400">
+                                  +{surplusQty.toLocaleString('en-IN')} {row.unit}
+                                </div>
+                                <div className="text-[10px] leading-tight text-muted-foreground">
+                                  Above ROL ({row.reorderLevel.toLocaleString('en-IN')})
+                                </div>
+                              </>
+                            )}
+                          </td>
+
+                          <td
+                            className="px-2.5 py-2 whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {row.status === 'CRITICAL' && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black bg-white text-red-700 shadow-xs">
+                                  🚨 CRITICAL
+                                </span>
+                              )}
+                              {row.status === 'ORDERED' && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white">
+                                  🔵 ORDERED
+                                </span>
+                              )}
+                              {row.status === 'SAFE' && (
+                                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                  🟢 SAFE
+                                </span>
+                              )}
+                              {row.activeMillOrders.length > 0 && (
+                                <span className={cn('text-[10px] font-bold', isCritical ? 'text-white' : 'text-blue-700 dark:text-blue-300')}>
+                                  {row.orderedInTransitQty.toLocaleString('en-IN')} {row.unit} ({row.activeMillOrders.length})
+                                </span>
+                              )}
+                            </div>
+                            {row.activeMillOrders[0] ? (
+                              <div className={cn('text-[10px] leading-tight flex items-center gap-1.5 mt-0.5', isCritical ? 'text-red-100' : 'text-muted-foreground')}>
+                                <span>
+                                  {row.activeMillOrders[0].millName} • Exp {row.activeMillOrders[0].expectedDate || '-'}
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Cancel wrong mill order entry"
+                                  onClick={() => handleMillOrderAction(row.activeMillOrders[0], 'CANCELLED')}
+                                  className="px-1.5 rounded bg-red-100 text-red-700 font-bold hover:bg-red-200 cursor-pointer"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ) : (
+                              <div className={cn('text-[10px] leading-tight', isCritical ? 'text-red-100 font-semibold' : 'text-muted-foreground')}>
+                                {isCritical ? 'Most Urgent — Reorder Now!' : 'No pending mill order'}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                            {row.netSuggestedOrderQty > 0 ? (
+                              <>
+                                <div className={cn('font-black', isCritical ? 'text-white' : 'text-indigo-700 dark:text-indigo-400')}>
+                                  {row.netSuggestedOrderQty.toLocaleString('en-IN')} {row.unit}
+                                </div>
+                                <div className={cn('text-[10px] leading-tight', isCritical ? 'text-red-100' : 'text-muted-foreground')}>
+                                  Short {Math.round(row.shortageQty)} + 7d Buf {row.autoBufferQty}
+                                </div>
+                              </>
+                            ) : (
+                              <span className={isCritical ? 'text-red-100' : 'text-muted-foreground'}>—</span>
+                            )}
+                          </td>
+
+                          <td
+                            className="px-2.5 py-2 text-center whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOrderModal(row)}
+                                className={cn(
+                                  'px-2.5 py-1 text-[10px] font-black rounded flex items-center gap-1 cursor-pointer shadow-2xs',
+                                  isCritical
+                                    ? 'bg-white text-red-700 hover:bg-red-50'
+                                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                                )}
+                              >
+                                <ShoppingCart className="w-3 h-3" />
+                                Order
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRol(row)}
+                                title="Remove ROL"
+                                className={cn(
+                                  'p-1 rounded cursor-pointer',
+                                  isCritical ? 'text-white hover:bg-red-800/70' : 'text-red-600 hover:bg-red-50'
+                                )}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Top High-Runner Items Auto-Shown for Instant ROL Setup */}
+          {unconfiguredHighRunners.length > 0 && (
+            <div className="border border-indigo-200 dark:border-indigo-800/60 rounded-xl overflow-hidden bg-background">
+              <div className="px-3.5 py-2.5 bg-indigo-50/80 dark:bg-indigo-950/30 border-b border-indigo-200 dark:border-indigo-800/60 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-orange-600" />
+                  <span className="text-xs font-black text-foreground">
+                    Top High-Runner Sizes ({analysisDays}d) — ROL Not Set Yet
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    (Sabse zyada chalne wale sizes upar dikh rahe hain — seedha ROL set karein)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubView('ANALYZER')}
+                  className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                >
+                  View All High-Runners →
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-secondary/40 text-muted-foreground uppercase font-bold text-[10px] tracking-wider border-b border-border">
+                    <tr>
+                      <th className="px-2.5 py-2 text-center w-9">#</th>
+                      <th className="px-2.5 py-2">Paper Spec</th>
+                      <th className="px-2.5 py-2 text-right">Consumed ({analysisDays}d)</th>
+                      <th className="px-2.5 py-2 text-right">Free Stock</th>
+                      <th className="px-2.5 py-2 text-right">Set Reorder Level (ROL)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {unconfiguredHighRunners.map((row, idx) => {
+                      const draftVal = rolDrafts[row.specKey] ?? '';
+                      return (
+                        <tr
+                          key={row.specKey}
+                          onClick={() => setSelectedDetailSpecKey(row.specKey)}
+                          className="hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer"
+                        >
+                          <td className="px-2.5 py-1.5 text-center font-bold text-muted-foreground">{idx + 1}</td>
+                          <td className="px-2.5 py-1.5 font-bold text-foreground whitespace-nowrap">
+                            <span className="px-1.5 py-0 mr-1.5 text-[9px] font-black rounded bg-orange-100 text-orange-800 border border-orange-300">
+                              HOT
+                            </span>
+                            {row.label}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-black text-indigo-700 dark:text-indigo-400 whitespace-nowrap">
+                            {Math.round(row.consumedLastNDays).toLocaleString('en-IN')} {row.unit}
+                            <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">
+                              ({row.dailyAvgConsumption}/d)
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                            {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
+                          </td>
+                          <td
+                            className="px-2.5 py-1.5 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                placeholder={row.tenDayAvgSuggestion > 0 ? String(row.tenDayAvgSuggestion) : 'ROL'}
+                                value={draftVal}
+                                onChange={(e) =>
+                                  setRolDrafts((prev) => ({ ...prev, [row.specKey]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveInlineRol(row, draftVal);
+                                }}
+                                className="w-20 px-2 py-0.5 text-xs font-bold text-right rounded border border-input bg-background"
+                              />
                               <button
                                 type="button"
                                 disabled={savingSpecKey === row.specKey}
                                 onClick={() => handleSaveInlineRol(row, draftVal)}
-                                className="px-2 py-0.5 text-[10px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                                className="px-2.5 py-0.5 text-[11px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
                               >
-                                {savingSpecKey === row.specKey ? '...' : 'Save'}
-                              </button>
-                            )}
-                          </div>
-                          <div className="text-[10px] leading-tight text-muted-foreground">{row.unit}</div>
-                        </td>
-
-                        <td
-                          className="px-2.5 py-1.5 whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            {row.status === 'CRITICAL' && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white">
-                                🔴 CRITICAL
-                              </span>
-                            )}
-                            {row.status === 'REORDER' && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">
-                                🟡 REORDER
-                              </span>
-                            )}
-                            {row.status === 'ORDERED' && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white">
-                                🔵 ORDERED
-                              </span>
-                            )}
-                            {row.status === 'SAFE' && (
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                🟢 SAFE
-                              </span>
-                            )}
-                            {row.activeMillOrders.length > 0 && (
-                              <span className="text-[10px] font-bold text-blue-700 dark:text-blue-300">
-                                {row.orderedInTransitQty.toLocaleString('en-IN')} {row.unit} ({row.activeMillOrders.length})
-                              </span>
-                            )}
-                          </div>
-                          {row.activeMillOrders[0] ? (
-                            <div className="text-[10px] leading-tight text-muted-foreground flex items-center gap-1.5 mt-0.5">
-                              <span>
-                                {row.activeMillOrders[0].millName} • Exp {row.activeMillOrders[0].expectedDate || '-'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleMillOrderAction(row.activeMillOrders[0], 'RECEIVED')}
-                                className="px-1.5 rounded bg-emerald-600 text-white font-bold hover:bg-emerald-700 cursor-pointer"
-                              >
-                                Recd
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleMillOrderAction(row.activeMillOrders[0], 'CANCELLED')}
-                                className="px-1.5 rounded bg-red-100 text-red-700 font-bold hover:bg-red-200 cursor-pointer"
-                              >
-                                ×
+                                {savingSpecKey === row.specKey ? '...' : 'Set ROL'}
                               </button>
                             </div>
-                          ) : (
-                            <div className="text-[10px] leading-tight text-muted-foreground">No pending mill order</div>
-                          )}
-                        </td>
-
-                        <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                          {row.netSuggestedOrderQty > 0 ? (
-                            <>
-                              <div className="font-black text-indigo-700 dark:text-indigo-400">
-                                {row.netSuggestedOrderQty.toLocaleString('en-IN')} {row.unit}
-                              </div>
-                              <div className="text-[10px] leading-tight text-muted-foreground">
-                                {row.shortageQty > 0
-                                  ? `Short ${Math.round(row.shortageQty)} + ROL ${row.reorderLevel}`
-                                  : `To ROL ${Math.round(row.deficitToRolQty)} + Buf ${row.autoBufferQty}`}
-                              </div>
-                            </>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </td>
-
-                        <td
-                          className="px-2.5 py-1.5 text-center whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenOrderModal(row)}
-                              className="px-2 py-1 text-[10px] font-bold rounded bg-indigo-600 text-white hover:bg-indigo-700 flex items-center gap-1 cursor-pointer"
-                            >
-                              <ShoppingCart className="w-3 h-3" />
-                              Order
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteRol(row)}
-                              title="Remove ROL"
-                              className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        )
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
       ) : (
         /* HIGH-RUNNER CONSUMPTION ANALYZER (Compact Single-Row + Clickable Detail Modal) */
         <div className="border border-border rounded-xl overflow-x-auto bg-background">
@@ -1049,19 +1181,22 @@ export default function ReorderWatchTab() {
                       key={row.specKey}
                       onClick={() => setSelectedDetailSpecKey(row.specKey)}
                       className={cn(
-                        'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors cursor-pointer group',
-                        row.status === 'CRITICAL' && 'bg-red-500/[0.04]',
-                        row.status === 'REORDER' && 'bg-amber-500/[0.05]',
-                        row.status === 'ORDERED' && 'bg-blue-500/[0.03]',
-                        row.status === 'SAFE' && 'bg-emerald-500/[0.02]'
+                        'transition-colors cursor-pointer group',
+                        row.status === 'CRITICAL'
+                          ? 'bg-red-600 text-white hover:bg-red-700'
+                          : row.status === 'ORDERED'
+                          ? 'bg-blue-500/[0.04] hover:bg-blue-50/60'
+                          : row.status === 'SAFE'
+                          ? 'bg-emerald-500/[0.02] hover:bg-emerald-50/40'
+                          : 'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20'
                       )}
                     >
-                      <td className="px-2.5 py-1.5 text-center font-bold text-muted-foreground">
+                      <td className={cn('px-2.5 py-1.5 text-center font-bold', row.status === 'CRITICAL' ? 'text-white' : 'text-muted-foreground')}>
                         {idx + 1}
                       </td>
 
                       <td className="px-2.5 py-1.5 whitespace-nowrap">
-                        <div className="font-bold text-foreground flex items-center gap-1.5">
+                        <div className={cn('font-bold flex items-center gap-1.5', row.status === 'CRITICAL' ? 'text-white' : 'text-foreground')}>
                           {idx < 5 && row.consumedLastNDays > 0 && (
                             <span className="px-1.5 py-0 text-[9px] font-black rounded bg-orange-100 text-orange-800 border border-orange-300">
                               HOT
@@ -1069,13 +1204,8 @@ export default function ReorderWatchTab() {
                           )}
                           <span>{row.label}</span>
                           {row.status === 'CRITICAL' && (
-                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-red-600 text-white">
+                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-white text-red-700">
                               CRITICAL
-                            </span>
-                          )}
-                          {row.status === 'REORDER' && (
-                            <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-amber-500 text-white">
-                              REORDER
                             </span>
                           )}
                           {row.status === 'ORDERED' && (
@@ -1088,19 +1218,19 @@ export default function ReorderWatchTab() {
                               SAFE
                             </span>
                           )}
-                          <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-indigo-600 transition-colors" />
+                          <ChevronRight className={cn('w-3.5 h-3.5 transition-colors', row.status === 'CRITICAL' ? 'text-white/80' : 'text-muted-foreground/60 group-hover:text-indigo-600')} />
                         </div>
-                        <div className="text-[10px] leading-tight text-muted-foreground">
+                        <div className={cn('text-[10px] leading-tight', row.status === 'CRITICAL' ? 'text-red-100' : 'text-muted-foreground')}>
                           {row.txCountLastNDays} outward • {linkedItemCount} items • PO Need:{' '}
-                          <b className="text-foreground">{Math.round(row.openPoNetNeed).toLocaleString('en-IN')} {row.unit}</b>
+                          <b className={row.status === 'CRITICAL' ? 'text-white' : 'text-foreground'}>{Math.round(row.openPoNetNeed).toLocaleString('en-IN')} {row.unit}</b>
                         </div>
                       </td>
 
                       <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                        <div className="font-black text-indigo-700 dark:text-indigo-400">
+                        <div className={cn('font-black', row.status === 'CRITICAL' ? 'text-white' : 'text-indigo-700 dark:text-indigo-400')}>
                           {Math.round(row.consumedLastNDays).toLocaleString('en-IN')} {row.unit}
                         </div>
-                        <div className="text-[10px] leading-tight text-muted-foreground">
+                        <div className={cn('text-[10px] leading-tight', row.status === 'CRITICAL' ? 'text-red-100' : 'text-muted-foreground')}>
                           JC: {Math.round(row.jobConsumedLastNDays).toLocaleString('en-IN')} • Avg: {row.dailyAvgConsumption}/d
                           {row.tenDayAvgSuggestion > 0 && ` • 10d: ${row.tenDayAvgSuggestion.toLocaleString('en-IN')}`}
                         </div>
@@ -1110,7 +1240,9 @@ export default function ReorderWatchTab() {
                         <div
                           className={cn(
                             'font-bold',
-                            row.directOutwardLastNDays > 0
+                            row.status === 'CRITICAL'
+                              ? 'text-white'
+                              : row.directOutwardLastNDays > 0
                               ? 'text-amber-700 dark:text-amber-400'
                               : 'text-muted-foreground'
                           )}
@@ -1119,7 +1251,7 @@ export default function ReorderWatchTab() {
                             ? `${Math.round(row.directOutwardLastNDays).toLocaleString('en-IN')} ${row.unit}`
                             : '—'}
                         </div>
-                        <div className="text-[10px] leading-tight text-muted-foreground">
+                        <div className={cn('text-[10px] leading-tight', row.status === 'CRITICAL' ? 'text-red-100' : 'text-muted-foreground')}>
                           {row.directOutwardCountLastNDays > 0
                             ? `${row.directOutwardCountLastNDays} manual entr${row.directOutwardCountLastNDays === 1 ? 'y' : 'ies'}`
                             : 'No manual outward'}
@@ -1127,16 +1259,12 @@ export default function ReorderWatchTab() {
                       </td>
 
                       <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                        <div className="font-black text-emerald-700 dark:text-emerald-400">
+                        <div className={cn('font-black', row.status === 'CRITICAL' ? 'text-white' : 'text-emerald-700 dark:text-emerald-400')}>
                           {Math.round(row.freeStock).toLocaleString('en-IN')} {row.unit}
                         </div>
-                        <div className="text-[10px] leading-tight text-muted-foreground flex items-center justify-end gap-1">
+                        <div className={cn('text-[10px] leading-tight flex items-center justify-end gap-1', row.status === 'CRITICAL' ? 'text-red-100' : 'text-muted-foreground')}>
                           <span>Phys: {Math.round(row.physicalStock).toLocaleString('en-IN')} •</span>
                           {renderReservePill(row, true)}
-                          <span>• Proj:</span>
-                          <span className={row.projectedBalance < 0 ? 'text-red-600 font-bold' : ''}>
-                            {Math.round(row.projectedBalance).toLocaleString('en-IN')}
-                          </span>
                         </div>
                       </td>
 
@@ -1156,26 +1284,41 @@ export default function ReorderWatchTab() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') handleSaveInlineRol(row, draftVal);
                             }}
-                            className="w-20 px-2 py-0.5 text-xs font-bold text-right rounded border border-input bg-background"
+                            className={cn(
+                              'w-20 px-2 py-0.5 text-xs font-bold text-right rounded border',
+                              row.status === 'CRITICAL'
+                                ? 'bg-white text-slate-900 border-white'
+                                : 'border-input bg-background'
+                            )}
                           />
                           {row.reorderLevel === 0 || isDirty ? (
                             <button
                               type="button"
                               disabled={savingSpecKey === row.specKey}
                               onClick={() => handleSaveInlineRol(row, draftVal)}
-                              className="px-2 py-0.5 text-[11px] font-bold rounded bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                              className={cn(
+                                'px-2 py-0.5 text-[11px] font-bold rounded cursor-pointer',
+                                row.status === 'CRITICAL'
+                                  ? 'bg-white text-red-700 hover:bg-red-50'
+                                  : 'bg-blue-600 text-white hover:bg-blue-700'
+                              )}
                             >
                               {savingSpecKey === row.specKey ? '...' : row.reorderLevel > 0 ? 'Update' : 'Set ROL'}
                             </button>
                           ) : (
-                            <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
+                            <span className={cn(
+                              'px-2 py-0.5 text-[10px] font-bold rounded border',
+                              row.status === 'CRITICAL'
+                                ? 'bg-white text-red-700 border-white'
+                                : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                            )}>
                               {savedFlashSpecKey === row.specKey ? '✓ Updated!' : '✓ Saved'}
                             </span>
                           )}
                         </div>
                         <div className="text-[10px] leading-tight mt-0.5">
                           {row.reorderLevel > 0 ? (
-                            <span className="font-bold text-emerald-700">
+                            <span className={cn('font-bold', row.status === 'CRITICAL' ? 'text-white' : 'text-emerald-700')}>
                               Active: {row.reorderLevel.toLocaleString('en-IN')} {row.unit}
                             </span>
                           ) : row.tenDayAvgSuggestion > 0 ? (
@@ -1503,17 +1646,12 @@ export default function ReorderWatchTab() {
                   <h3 className="text-base font-black text-foreground">{selectedDetailRow.label}</h3>
                   {selectedDetailRow.status === 'CRITICAL' && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-red-600 text-white">
-                      🔴 CRITICAL SHORT
-                    </span>
-                  )}
-                  {selectedDetailRow.status === 'REORDER' && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">
-                      🟡 REORDER DUE
+                      🚨 CRITICAL
                     </span>
                   )}
                   {selectedDetailRow.status === 'ORDERED' && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-600 text-white">
-                      🔵 PAPER ORDERED
+                      🔵 ORDERED
                     </span>
                   )}
                   {selectedDetailRow.status === 'SAFE' && (
@@ -1688,13 +1826,6 @@ export default function ReorderWatchTab() {
                           </div>
                         </div>
                         <div className="flex gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleMillOrderAction(ord, 'RECEIVED')}
-                            className="px-2 py-1 rounded bg-emerald-600 text-white font-bold text-[10px] hover:bg-emerald-700 cursor-pointer"
-                          >
-                            Recd
-                          </button>
                           <button
                             type="button"
                             onClick={() => handleMillOrderAction(ord, 'CANCELLED')}

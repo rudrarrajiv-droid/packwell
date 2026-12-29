@@ -13,7 +13,7 @@ import {
   type ReorderRule,
 } from './supabase/reorderLevelService';
 
-export type ReorderStatus = 'CRITICAL' | 'REORDER' | 'ORDERED' | 'SAFE' | 'UNCONFIGURED';
+export type ReorderStatus = 'CRITICAL' | 'ORDERED' | 'SAFE' | 'UNCONFIGURED';
 
 export interface SpecItemUsage {
   productId?: string;
@@ -127,10 +127,9 @@ export interface SpecAnalysisRow {
 export interface ReorderSummary {
   configuredCount: number;
   criticalCount: number;
-  reorderDueCount: number;
   orderedCount: number;
   safeCount: number;
-  totalAlertCount: number; // critical + reorderDue
+  totalAlertCount: number; // critical specs requiring urgent reorder
 }
 
 function roundNiceQty(val: number, unit: 'Kg' | 'Mtr'): number {
@@ -691,23 +690,25 @@ export function computeReorderAnalysis({
         ? Math.max(meta.unit === 'Mtr' ? 250 : 200, roundNiceQty(rol * 0.5, meta.unit))
         : 0;
 
-    const shortageQty = Math.round(Math.max(0, -projectedBalance) * 100) / 100;
-    const deficitToRolQty = rol > 0 ? Math.round(Math.max(0, rol - projectedBalance) * 100) / 100 : 0;
+    const shortageQty = rol > 0 ? Math.round(Math.max(0, rol - freeStock) * 100) / 100 : 0;
+    const deficitToRolQty = shortageQty;
 
+    // 3-Mode Rule:
+    // 1. SAFE: Free Stock >= ROL
+    // 2. ORDERED: Free Stock < ROL and active Mill Order exists
+    // 3. CRITICAL: Free Stock < ROL (even 1 Kg/Mtr short) and no active Mill Order
     let status: ReorderStatus = 'UNCONFIGURED';
     if (rol > 0) {
-      if (projectedBalance > rol) {
+      if (freeStock >= rol) {
         status = 'SAFE';
-      } else if (orderedInTransitQty > 0 && projectedBalanceWithOrders > rol) {
+      } else if (orderedInTransitQty > 0) {
         status = 'ORDERED';
-      } else if (projectedBalance < 0) {
-        status = 'CRITICAL';
       } else {
-        status = 'REORDER';
+        status = 'CRITICAL';
       }
     }
 
-    const isTriggered = status === 'CRITICAL' || status === 'REORDER' || status === 'ORDERED';
+    const isTriggered = status === 'CRITICAL' || status === 'ORDERED';
     const grossSuggestedOrderQty = isTriggered
       ? roundNiceQty(deficitToRolQty + autoBufferQty, meta.unit)
       : 0;
@@ -821,7 +822,6 @@ export function computeReorderAnalysis({
   // Summary across configured specs
   const configured = rows.filter((r) => r.reorderLevel > 0);
   const criticalCount = configured.filter((r) => r.status === 'CRITICAL').length;
-  const reorderDueCount = configured.filter((r) => r.status === 'REORDER').length;
   const orderedCount = configured.filter((r) => r.status === 'ORDERED').length;
   const safeCount = configured.filter((r) => r.status === 'SAFE').length;
 
@@ -830,10 +830,9 @@ export function computeReorderAnalysis({
     summary: {
       configuredCount: configured.length,
       criticalCount,
-      reorderDueCount,
       orderedCount,
       safeCount,
-      totalAlertCount: criticalCount + reorderDueCount,
+      totalAlertCount: criticalCount,
     },
     alertsBySpecKey,
   };

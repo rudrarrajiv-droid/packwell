@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { cn } from '../lib/utils';
+import CriticalReorderAlertModal from '../components/CriticalReorderAlertModal';
 
 export default function AppLayout() {
   const location = useLocation();
@@ -207,6 +208,9 @@ export default function AppLayout() {
           <Outlet context={{ headerSlotEl }} />
         </div>
       </main>
+
+      {/* Global Urgent Critical Reel Stock Alert on App Open */}
+      <CriticalReorderAlertModal />
 
       {/* Logout Confirmation Modal */}
       {showLogoutConfirm && (

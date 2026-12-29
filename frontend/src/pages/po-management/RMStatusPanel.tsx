@@ -138,7 +138,7 @@ export default function RMStatusPanel({ productId, orderQty, hdpeTolerance }: Pr
       (r) =>
         productSpecKeys.has(r.specKey) &&
         r.reorderLevel > 0 &&
-        (r.status === 'CRITICAL' || r.status === 'REORDER' || r.status === 'ORDERED')
+        (r.status === 'CRITICAL' || r.status === 'ORDERED')
     );
     const matchingFg = finishGoods.find((fg: any) => fg.productId === product.id);
     const freeFgQty = Math.max(0, Number(matchingFg?.closingBalance) || 0);

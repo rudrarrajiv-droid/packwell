@@ -1015,7 +1015,7 @@ export default function AddPOModal({
             (r) =>
               newPoSpecKeys.has(r.specKey) &&
               r.reorderLevel > 0 &&
-              (r.status === 'CRITICAL' || r.status === 'REORDER')
+              r.status === 'CRITICAL'
           );
 
           if (alerts.length > 0) {

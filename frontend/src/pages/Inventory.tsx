@@ -98,6 +98,7 @@ export default function Inventory() {
       queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] }),
       queryClient.invalidateQueries({ queryKey: ['dashboard-frozen-reels'] }),
       queryClient.invalidateQueries({ queryKey: ['jobcards'] }),
+      queryClient.invalidateQueries({ queryKey: ['reelReorderConfig'] }),
     ]);
   };
 
@@ -1990,9 +1991,13 @@ export default function Inventory() {
         <BulkInwardModal 
           reels={reels}
           onClose={() => setIsBulkInwardOpen(false)} 
-          onSuccess={() => {
+          onSuccess={async () => {
             setIsBulkInwardOpen(false);
-            refetch();
+            await Promise.all([
+              refetch(),
+              refetchTx(),
+              queryClient.invalidateQueries({ queryKey: ['reelReorderConfig'] }),
+            ]);
           }} 
         />
       )}
