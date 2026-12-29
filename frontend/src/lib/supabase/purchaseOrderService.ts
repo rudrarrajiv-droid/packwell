@@ -1244,6 +1244,70 @@ export const bulkCloseCustomerPOs = async (
   return true;
 };
 
+/**
+ * Silently closes & archives selected POs so they do not appear in Running,
+ * Completed, Overdue Alerts, or Deleted tabs, without modifying Finish Goods,
+ * Job Cards, or P&L records.
+ */
+export const silentArchivePurchaseOrders = async (
+  poIds: string[],
+  user: string,
+  reason: string = 'Silent Close / Old PO Cleanup'
+): Promise<number> => {
+  if (!poIds || poIds.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  const { data: rows, error: fetchErr } = await supabase
+    .from('purchase_orders')
+    .select('firestore_document_id, po_no, status, raw_data')
+    .in('firestore_document_id', poIds);
+
+  if (fetchErr) {
+    console.error('Error fetching POs for silent archive:', fetchErr);
+    throw fetchErr;
+  }
+
+  let closedCount = 0;
+  for (const row of rows || []) {
+    const rawData = {
+      ...((row.raw_data as Record<string, any>) || {}),
+      status: 'CLOSED',
+      isArchived: true,
+      silentlyClosedAt: now,
+      silentlyClosedBy: user || 'System',
+      silentlyClosedReason: reason,
+      updatedAt: now,
+      updatedBy: user || 'System',
+    };
+
+    const { error: updErr } = await supabase
+      .from('purchase_orders')
+      .update({
+        status: 'CLOSED',
+        is_archived: true,
+        updated_at: now,
+        updated_by: user || 'System',
+        raw_data: rawData,
+      })
+      .eq('firestore_document_id', row.firestore_document_id);
+
+    if (updErr) {
+      console.error(`Failed to silent-close PO ${row.po_no}:`, updErr);
+      throw updErr;
+    }
+    closedCount++;
+  }
+
+  await logActivity({
+    user: user || 'System',
+    action: `Silently closed & archived ${closedCount} PO(s): ${reason}`,
+    entity: 'purchaseOrders',
+    referenceId: 'SILENT_ARCHIVE_BULK',
+  });
+
+  return closedCount;
+};
+
 export const adjustPurchaseOrderStock = async ({
   poId,
   targetBalance,

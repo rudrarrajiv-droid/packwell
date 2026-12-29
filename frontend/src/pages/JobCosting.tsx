@@ -22,6 +22,7 @@ import type { JobCostingData } from './job-costing/jobCostingTypes';
 import { buildJobCostingData } from './job-costing/jobCostingService';
 import JobCostingDetailModal from './job-costing/JobCostingDetailModal';
 import PaperPLReportTab from './job-costing/PaperPLReportTab';
+import OutwardVsDprAuditTab from './job-costing/OutwardVsDprAuditTab';
 import PrintableJobCard from './job-cards/PrintableJobCard';
 import { downloadJobCardPDF } from '../lib/jobCardPdfService';
 import { exportToExcel } from '../lib/exportUtils';
@@ -177,7 +178,7 @@ export default function JobCosting() {
   const [toDate, setToDate] = useState<string>(initialRange.end);
   const [isAllPeriod, setIsAllPeriod] = useState<boolean>(false);
 
-  const [activeTab, setActiveTab] = useState<'FULL_COSTING' | 'PAPER_PL' | 'MD_SUMMARY'>('FULL_COSTING');
+  const [activeTab, setActiveTab] = useState<'FULL_COSTING' | 'PAPER_PL' | 'OUTWARD_DPR_AUDIT' | 'MD_SUMMARY'>('FULL_COSTING');
   const [isMdUnlocked, setIsMdUnlocked] = useState<boolean>(false);
   const [showMdPinModal, setShowMdPinModal] = useState<boolean>(false);
   const [search, setSearch] = useState('');
@@ -686,6 +687,20 @@ export default function JobCosting() {
               </span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setActiveTab('OUTWARD_DPR_AUDIT')}
+              className={cn(
+                'px-2.5 py-1 rounded-md text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5',
+                activeTab === 'OUTWARD_DPR_AUDIT'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-indigo-800 hover:bg-indigo-500/10'
+              )}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Outward vs DPR Audit</span>
+            </button>
+
             {isOwnerUser && (
               isMdUnlocked ? (
                 <button
@@ -795,7 +810,7 @@ export default function JobCosting() {
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
 
-            {activeTab !== 'MD_SUMMARY' && (
+            {activeTab !== 'MD_SUMMARY' && activeTab !== 'OUTWARD_DPR_AUDIT' && (
             <button
               type="button"
               onClick={handleExportExcel}
@@ -810,7 +825,7 @@ export default function JobCosting() {
         </div>
 
         {/* Row 2: Search + Status Filter Pills + Profit/Loss Ranking Filter */}
-        {activeTab !== 'MD_SUMMARY' && (
+        {activeTab !== 'MD_SUMMARY' && activeTab !== 'OUTWARD_DPR_AUDIT' && (
         <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2">
           <div className="relative w-full lg:w-72">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -915,6 +930,16 @@ export default function JobCosting() {
             setIsMdUnlocked(false);
             setActiveTab('FULL_COSTING');
           }}
+        />
+      ) : activeTab === 'OUTWARD_DPR_AUDIT' ? (
+        <OutwardVsDprAuditTab
+          periodRows={periodRows}
+          reels={reels}
+          fromDate={fromDate}
+          toDate={toDate}
+          isAllPeriod={isAllPeriod}
+          periodLabel={periodLabel}
+          onSelectJob={(row) => setSelectedCosting(row)}
         />
       ) : activeTab === 'PAPER_PL' ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">

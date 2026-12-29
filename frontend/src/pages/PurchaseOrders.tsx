@@ -41,6 +41,7 @@ import RMStatusModal from './po-management/RMStatusModal';
 import ManageScheduleModal from './po-management/ManageScheduleModal';
 import BulkPOGroupedView, { formatIndianCurrencyCompact, type EnrichedPOItem } from './po-management/BulkPOGroupedView';
 import ProductionRadarTab from './po-management/ProductionRadarTab';
+import SilentClosePOsModal from './po-management/SilentClosePOsModal';
 import { SalaryVaultPinGate } from './salary/ConfidentialSalaryVault';
 import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
 import { JobCardModal } from './JobCards';
@@ -164,6 +165,8 @@ export default function PurchaseOrders() {
   const [editingPo, setEditingPo] = useState<EnrichedPOItem | null>(null);
   const [isPoAdminUnlocked, setIsPoAdminUnlocked] = useState(false);
   const [pendingAdminPo, setPendingAdminPo] = useState<EnrichedPOItem | null>(null);
+  const [showSilentClosePinModal, setShowSilentClosePinModal] = useState(false);
+  const [showSilentCloseModal, setShowSilentCloseModal] = useState(false);
   const [selectedPoForSchedule, setSelectedPoForSchedule] = useState<EnrichedPOItem | null>(null);
   const [jobCardLaunchContext, setJobCardLaunchContext] = useState<{
     po: EnrichedPOItem;
@@ -782,6 +785,23 @@ export default function PurchaseOrders() {
               <Plus className="w-3.5 h-3.5" />
               <span>+ New Purchase Order</span>
             </button>
+
+            {isOwnerSalaryAdmin(user) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isPoAdminUnlocked) {
+                    setShowSilentCloseModal(true);
+                  } else {
+                    setShowSilentClosePinModal(true);
+                  }
+                }}
+                title="Owner Only: Silent Close Old POs"
+                className="p-1.5 rounded-lg border border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1169,6 +1189,31 @@ export default function PurchaseOrders() {
             />
           </div>
         </div>
+      )}
+
+      {/* Owner PIN Gate for Silent Close Old POs */}
+      {isOwnerSalaryAdmin(user) && showSilentClosePinModal && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md">
+            <SalaryVaultPinGate
+              compactTitle="Unlock Silent Close Old POs"
+              onUnlocked={() => {
+                setIsPoAdminUnlocked(true);
+                setShowSilentClosePinModal(false);
+                setShowSilentCloseModal(true);
+              }}
+              onCancel={() => setShowSilentClosePinModal(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Silent Close Old POs Modal (Owner Only) */}
+      {isOwnerSalaryAdmin(user) && isPoAdminUnlocked && showSilentCloseModal && (
+        <SilentClosePOsModal
+          purchaseOrders={purchaseOrders}
+          onClose={() => setShowSilentCloseModal(false)}
+        />
       )}
 
       {/* Edit PO Modal (Owner PIN-Protected) */}
