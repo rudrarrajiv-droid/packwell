@@ -156,7 +156,7 @@ export default function PurchaseOrders() {
   // Search, View & Filter state
   const [viewMode, setViewMode] = useState<'GROUPED' | 'RADAR' | 'TABLE'>('TABLE');
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'ALERTS' | 'COMPLETED' | 'DELETED'>('RUNNING');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'OPEN' | 'PRODUCTION' | 'ALERTS' | 'COMPLETED' | 'DELETED'>('RUNNING');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
 
   // Modals state
@@ -355,6 +355,8 @@ export default function PurchaseOrders() {
   const computePOStats = (orders: any[]) => {
     const total = orders.length;
     let running = 0;
+    let openNoJc = 0;
+    let inProduction = 0;
     let overdue = 0;
     let dueSoon = 0;
     let completed = 0;
@@ -370,6 +372,11 @@ export default function PurchaseOrders() {
         completed++;
       } else {
         running++;
+        if ((po.jobCards?.length || 0) > 0) {
+          inProduction++;
+        } else {
+          openNoJc++;
+        }
         activeOrderBookValue += Number(po.totalValue || 0);
         pendingDispatchValue += Number(po.pendingValue || 0);
         totalPendingQty += Number(po.balance || 0);
@@ -385,6 +392,8 @@ export default function PurchaseOrders() {
     return {
       total,
       running,
+      openNoJc,
+      inProduction,
       overdue,
       dueSoon,
       completed,
@@ -451,6 +460,8 @@ export default function PurchaseOrders() {
 
       // 2. Status Filter
       if (statusFilter === 'RUNNING' && po.isCompleted) return false;
+      if (statusFilter === 'OPEN' && (po.isCompleted || (po.jobCards?.length || 0) > 0)) return false;
+      if (statusFilter === 'PRODUCTION' && (po.isCompleted || (po.jobCards?.length || 0) === 0)) return false;
       if (statusFilter === 'COMPLETED' && !po.isCompleted) return false;
       if (statusFilter === 'ALERTS' && (po.isCompleted || (!po.alert.isOverdue && !po.alert.isDueSoon))) return false;
 
@@ -828,6 +839,26 @@ export default function PurchaseOrders() {
                 Running ({kpis.running})
               </button>
               <button
+                onClick={() => setStatusFilter('OPEN')}
+                className={cn(
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'OPEN' ? "bg-sky-600 text-white" : "bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20"
+                )}
+                title="Running POs jinka abhi koi Job Card nahi bana hai"
+              >
+                Open ({kpis.openNoJc})
+              </button>
+              <button
+                onClick={() => setStatusFilter('PRODUCTION')}
+                className={cn(
+                  "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
+                  statusFilter === 'PRODUCTION' ? "bg-indigo-600 text-white" : "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20"
+                )}
+                title="Running POs jinka Job Card ban gaya hai, par complete nahi huye"
+              >
+                Production ({kpis.inProduction})
+              </button>
+              <button
                 onClick={() => setStatusFilter('ALERTS')}
                 className={cn(
                   "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
@@ -997,14 +1028,27 @@ export default function PurchaseOrders() {
                           )}
                         </div>
                         <span className="text-[11px] text-muted-foreground block mt-0.5">{po.poDate || '-'}</span>
-                        <span
-                          className={cn(
-                            "mt-1 px-2 py-0.5 text-[10px] rounded-full border inline-flex items-center gap-1 w-fit",
-                            po.alert.badgeClass
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span
+                            className={cn(
+                              "px-2 py-0.5 text-[10px] rounded-full border inline-flex items-center gap-1 w-fit",
+                              po.alert.badgeClass
+                            )}
+                          >
+                            {po.alert.label}
+                          </span>
+                          {!po.isDeleted && !po.isCompleted && (
+                            (po.jobCards?.length || 0) > 0 ? (
+                              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
+                                PRODUCTION
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                                OPEN
+                              </span>
+                            )
                           )}
-                        >
-                          {po.alert.label}
-                        </span>
+                        </div>
                       </td>
 
                       {/* 2. Customer Name + Item Name underneath + Paper RM Status */}

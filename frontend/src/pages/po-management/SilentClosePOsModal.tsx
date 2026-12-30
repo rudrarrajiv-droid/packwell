@@ -13,6 +13,15 @@ interface SilentClosePOsModalProps {
   onClose: () => void;
 }
 
+type DateFilterMode = 'ALL' | 'MONTH' | 'RANGE';
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-');
+  const d = new Date(Number(y), Number(m) - 1, 1);
+  if (isNaN(d.getTime())) return ym;
+  return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+}
+
 export default function SilentClosePOsModal({
   purchaseOrders,
   onClose,
@@ -20,8 +29,10 @@ export default function SilentClosePOsModal({
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
-  const [cutoffDate, setCutoffDate] = useState<string>('2026-12-25');
-  const [useDateFilter, setUseDateFilter] = useState<boolean>(true);
+  const [dateMode, setDateMode] = useState<DateFilterMode>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [reason, setReason] = useState<string>('Dec 2026 Silent Cleanup (Pre-Jan 2027 FG Reset)');
@@ -49,37 +60,62 @@ export default function SilentClosePOsModal({
     return Array.from(names).sort();
   }, [openPOs]);
 
-  const visiblePOs = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+  const availableMonths = useMemo(() => {
+    const counts = new Map<string, number>();
+    openPOs.forEach((po) => {
+      const ym = String(po.poDate || po.createdAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        counts.set(ym, (counts.get(ym) || 0) + 1);
+      }
+    });
+    return Array.from(counts.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([ym, count]) => ({ ym, count, label: formatMonthLabel(ym) }));
+  }, [openPOs]);
+
+  const baseFilteredPOs = useMemo(() => {
     return openPOs.filter((po) => {
-      if (useDateFilter && cutoffDate) {
-        const d = String(po.poDate || po.createdAt || '').slice(0, 10);
-        if (d && d > cutoffDate) return false;
+      const d = String(po.poDate || po.createdAt || '').slice(0, 10);
+      if (dateMode === 'MONTH' && selectedMonth) {
+        if (!d.startsWith(selectedMonth)) return false;
+      } else if (dateMode === 'RANGE') {
+        if (fromDate && d && d < fromDate) return false;
+        if (toDate && d && d > toDate) return false;
       }
       if (customerFilter !== 'ALL' && (po.customerName || '').trim() !== customerFilter) {
         return false;
       }
-      if (q) {
-        const match =
-          (po.poNo || '').toLowerCase().includes(q) ||
-          (po.customerName || '').toLowerCase().includes(q) ||
-          (po.productName || '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
       return true;
     });
-  }, [openPOs, useDateFilter, cutoffDate, customerFilter, searchTerm]);
+  }, [openPOs, dateMode, selectedMonth, fromDate, toDate, customerFilter]);
 
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
-    const init = new Set<string>();
-    openPOs.forEach((po) => {
-      const d = String(po.poDate || po.createdAt || '').slice(0, 10);
-      if (po.id && (!cutoffDate || !d || d <= cutoffDate)) {
-        init.add(po.id);
-      }
+  const visiblePOs = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return baseFilteredPOs;
+    return baseFilteredPOs.filter((po) => {
+      return (
+        (po.poNo || '').toLowerCase().includes(q) ||
+        (po.customerName || '').toLowerCase().includes(q) ||
+        (po.productName || '').toLowerCase().includes(q)
+      );
     });
-    return init;
-  });
+  }, [baseFilteredPOs, searchTerm]);
+
+  // Always start completely UNCHECKED by default so hidden POs can never be closed accidentally
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set<string>());
+
+  // Prune selections whenever Date or Customer filter changes so off-filter POs are never closed in background
+  React.useEffect(() => {
+    const allowed = new Set(baseFilteredPOs.map((po) => po.id).filter(Boolean) as string[]);
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (allowed.has(id)) next.add(id);
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [baseFilteredPOs]);
 
   const toggleId = (id: string) => {
     setSelectedIds((prev) => {
@@ -114,25 +150,37 @@ export default function SilentClosePOsModal({
     let count = 0;
     let totalBal = 0;
     let totalVal = 0;
-    openPOs.forEach((po) => {
+    const customerSet = new Set<string>();
+    baseFilteredPOs.forEach((po) => {
       if (po.id && selectedIds.has(po.id)) {
         count++;
         const bal = getPurchaseOrderBalance(po);
         totalBal += bal;
         totalVal += bal * (Number(po.rate) || 0);
+        if (po.customerName) customerSet.add(po.customerName.trim());
       }
     });
-    return { count, totalBal: Math.round(totalBal), totalVal: Math.round(totalVal) };
-  }, [openPOs, selectedIds]);
+    return {
+      count,
+      totalBal: Math.round(totalBal),
+      totalVal: Math.round(totalVal),
+      customers: Array.from(customerSet),
+    };
+  }, [baseFilteredPOs, selectedIds]);
 
   const handleSilentClose = async () => {
-    const ids = Array.from(selectedIds);
+    const allowedIds = new Set(baseFilteredPOs.map((po) => po.id).filter(Boolean) as string[]);
+    const ids = Array.from(selectedIds).filter((id) => allowedIds.has(id));
     if (ids.length === 0) {
       alert('Kripya kam se kam 1 PO select karein.');
       return;
     }
+    const custPreview =
+      selectedSummary.customers.length <= 3
+        ? selectedSummary.customers.join(', ')
+        : `${selectedSummary.customers.slice(0, 3).join(', ')} +${selectedSummary.customers.length - 3} more`;
     const ok = window.confirm(
-      `Confirm Silent Close?\n\n${ids.length} PO(s) (${selectedSummary.totalBal.toLocaleString('en-IN')} pcs, ₹${selectedSummary.totalVal.toLocaleString('en-IN')}) silently close & archive ho jayenge.\n\n• Running / Completed / Deleted tabs me kisi ko nahi dikhenge.\n• Finish Goods, P&L aur Job Costing par koi asar nahi padega.`
+      `Confirm Silent Close?\n\n${ids.length} PO(s) (${selectedSummary.totalBal.toLocaleString('en-IN')} pcs, ₹${selectedSummary.totalVal.toLocaleString('en-IN')}) silently close & archive ho jayenge.\nCustomers: ${custPreview || '-'}\n\n• Running / Completed / Deleted tabs me kisi ko nahi dikhenge.\n• Finish Goods, P&L aur Job Costing par koi asar nahi padega.`
     );
     if (!ok) return;
 
@@ -194,22 +242,62 @@ export default function SilentClosePOsModal({
         {/* Filters */}
         <div className="p-4 bg-secondary/30 border-b border-border flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 font-bold cursor-pointer bg-background px-2.5 py-1.5 rounded-lg border border-border">
-              <input
-                type="checkbox"
-                checked={useDateFilter}
-                onChange={(e) => setUseDateFilter(e.target.checked)}
-                className="rounded"
-              />
-              <span>PO Date ≤</span>
-              <input
-                type="date"
-                value={cutoffDate}
-                disabled={!useDateFilter}
-                onChange={(e) => setCutoffDate(e.target.value)}
-                className="bg-transparent font-bold text-foreground focus:outline-none disabled:opacity-40"
-              />
-            </label>
+            {/* Date Mode Pills: All | Month Wise | Date Range */}
+            <div className="inline-flex items-center rounded-lg border border-border bg-background p-0.5">
+              {(['ALL', 'MONTH', 'RANGE'] as DateFilterMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setDateMode(mode);
+                    if (mode === 'MONTH' && !selectedMonth && availableMonths.length > 0) {
+                      setSelectedMonth(availableMonths[0].ym);
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                    dateMode === mode
+                      ? 'scpm-btn-dark bg-slate-900 text-white'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {mode === 'ALL' ? 'All Dates' : mode === 'MONTH' ? 'Month Wise' : 'Date Range'}
+                </button>
+              ))}
+            </div>
+
+            {dateMode === 'MONTH' && (
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-input bg-background font-bold"
+              >
+                <option value="">All Months</option>
+                {availableMonths.map((m) => (
+                  <option key={m.ym} value={m.ym}>
+                    {m.label} ({m.count})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {dateMode === 'RANGE' && (
+              <div className="flex items-center gap-1.5 bg-background px-2.5 py-1 rounded-lg border border-border">
+                <span className="text-muted-foreground font-semibold">From</span>
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="bg-transparent font-bold text-foreground focus:outline-none"
+                />
+                <span className="text-muted-foreground font-semibold">To</span>
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="bg-transparent font-bold text-foreground focus:outline-none"
+                />
+              </div>
+            )}
 
             <select
               value={customerFilter}
@@ -222,7 +310,7 @@ export default function SilentClosePOsModal({
               ))}
             </select>
 
-            <div className="relative w-56">
+            <div className="relative w-52">
               <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-muted-foreground" />
               <input
                 type="text"

@@ -335,6 +335,17 @@ export default function BulkPOGroupedView({
                             >
                               {po.productName}
                             </span>
+                            {!po.isDeleted && !po.isCompleted && (
+                              (po.jobCards?.length || 0) > 0 ? (
+                                <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 whitespace-nowrap">
+                                  PRODUCTION
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 whitespace-nowrap">
+                                  OPEN
+                                </span>
+                              )
+                            )}
                             {!po.isDeleted && po.schedules.length === 0 && (
                               <span
                                 className={cn(
