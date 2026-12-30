@@ -42,6 +42,7 @@ import ManageScheduleModal from './po-management/ManageScheduleModal';
 import BulkPOGroupedView, { formatIndianCurrencyCompact, type EnrichedPOItem } from './po-management/BulkPOGroupedView';
 import ProductionRadarTab from './po-management/ProductionRadarTab';
 import SilentClosePOsModal from './po-management/SilentClosePOsModal';
+import POHistoryModal from './po-management/POHistoryModal';
 import { SalaryVaultPinGate } from './salary/ConfidentialSalaryVault';
 import { isOwnerSalaryAdmin } from '../lib/supabase/salaryRevisionService';
 import { JobCardModal } from './JobCards';
@@ -167,6 +168,7 @@ export default function PurchaseOrders() {
   const [pendingAdminPo, setPendingAdminPo] = useState<EnrichedPOItem | null>(null);
   const [showSilentClosePinModal, setShowSilentClosePinModal] = useState(false);
   const [showSilentCloseModal, setShowSilentCloseModal] = useState(false);
+  const [historyPo, setHistoryPo] = useState<EnrichedPOItem | null>(null);
   const [selectedPoForSchedule, setSelectedPoForSchedule] = useState<EnrichedPOItem | null>(null);
   const [jobCardLaunchContext, setJobCardLaunchContext] = useState<{
     po: EnrichedPOItem;
@@ -953,6 +955,7 @@ export default function PurchaseOrders() {
               onCreatePartJC={(po, schedule) => setJobCardLaunchContext({ po, schedule: schedule || null })}
               onOpenRM={(po) => setSelectedPoForRM(po as any)}
               onPrintJC={(jc) => setPrintingJobCard(jc)}
+              onOpenDetails={(po) => setHistoryPo(po)}
               onSecretDoubleClickPo={(po) => {
                 if (!isOwnerSalaryAdmin(user) || po.isDeleted) return;
                 if (isPoAdminUnlocked) {
@@ -1061,9 +1064,18 @@ export default function PurchaseOrders() {
                             </span>
                           )}
                         </div>
-                        <div className="font-bold text-foreground text-sm mt-0.5 leading-snug" title={po.productName}>
+                        <button
+                          type="button"
+                          onClick={() => !po.isDeleted && setHistoryPo(po)}
+                          disabled={Boolean(po.isDeleted)}
+                          className={cn(
+                            "text-left font-bold text-foreground text-sm mt-0.5 leading-snug block",
+                            !po.isDeleted && "hover:text-primary hover:underline cursor-pointer"
+                          )}
+                          title={po.isDeleted ? po.productName : `${po.productName} — Click to view PO details & history`}
+                        >
                           {po.productName}
-                        </div>
+                        </button>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                           {po.artworkNo && <span className="font-mono bg-muted/60 px-1 rounded">Art: {po.artworkNo}</span>}
                           {po.size && <span>{po.size}</span>}
@@ -1177,6 +1189,16 @@ export default function PurchaseOrders() {
                                 <span>{po.schedules?.length > 0 ? `${po.schedules.length}` : ''}</span>
                               </button>
                             )}
+
+                            <button
+                              type="button"
+                              onClick={() => setHistoryPo(po)}
+                              className="px-2 py-1 text-xs font-bold rounded-lg border border-border bg-background hover:bg-muted text-foreground transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              title="View PO details, rates & transaction history"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Details</span>
+                            </button>
                           </div>
                         )}
                       </td>
@@ -1521,6 +1543,18 @@ export default function PurchaseOrders() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* PO Details & Transaction History Modal (Clickable from Table & Grouped views) */}
+      {historyPo && (
+        <POHistoryModal
+          po={historyPo as any}
+          onClose={() => setHistoryPo(null)}
+          onRefreshParent={() => {
+            queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
+            queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });
+          }}
+        />
       )}
     </div>
   );

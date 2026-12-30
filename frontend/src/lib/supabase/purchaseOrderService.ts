@@ -1245,14 +1245,15 @@ export const bulkCloseCustomerPOs = async (
 };
 
 /**
- * Silently closes & archives selected POs so they do not appear in Running,
- * Completed, Overdue Alerts, or Deleted tabs, without modifying Finish Goods,
- * Job Cards, or P&L records.
+ * Shared helper to close selected POs in bulk — either visibly (`archive = false`,
+ * shown in Completed tab) or silently (`archive = true`, hidden everywhere)
+ * without modifying Finish Goods, Job Cards, or P&L records.
  */
-export const silentArchivePurchaseOrders = async (
+const bulkClosePurchaseOrdersMode = async (
   poIds: string[],
   user: string,
-  reason: string = 'Silent Close / Old PO Cleanup'
+  reason: string,
+  archive: boolean
 ): Promise<number> => {
   if (!poIds || poIds.length === 0) return 0;
 
@@ -1263,7 +1264,7 @@ export const silentArchivePurchaseOrders = async (
     .in('firestore_document_id', poIds);
 
   if (fetchErr) {
-    console.error('Error fetching POs for silent archive:', fetchErr);
+    console.error('Error fetching POs for bulk close:', fetchErr);
     throw fetchErr;
   }
 
@@ -1272,10 +1273,18 @@ export const silentArchivePurchaseOrders = async (
     const rawData = {
       ...((row.raw_data as Record<string, any>) || {}),
       status: 'CLOSED',
-      isArchived: true,
-      silentlyClosedAt: now,
-      silentlyClosedBy: user || 'System',
-      silentlyClosedReason: reason,
+      isArchived: archive,
+      ...(archive
+        ? {
+            silentlyClosedAt: now,
+            silentlyClosedBy: user || 'System',
+            silentlyClosedReason: reason,
+          }
+        : {
+            manuallyCompletedAt: now,
+            manuallyCompletedBy: user || 'System',
+            manuallyCompletedReason: reason,
+          }),
       updatedAt: now,
       updatedBy: user || 'System',
     };
@@ -1284,7 +1293,7 @@ export const silentArchivePurchaseOrders = async (
       .from('purchase_orders')
       .update({
         status: 'CLOSED',
-        is_archived: true,
+        is_archived: archive,
         updated_at: now,
         updated_by: user || 'System',
         raw_data: rawData,
@@ -1292,7 +1301,7 @@ export const silentArchivePurchaseOrders = async (
       .eq('firestore_document_id', row.firestore_document_id);
 
     if (updErr) {
-      console.error(`Failed to silent-close PO ${row.po_no}:`, updErr);
+      console.error(`Failed to close PO ${row.po_no}:`, updErr);
       throw updErr;
     }
     closedCount++;
@@ -1300,12 +1309,39 @@ export const silentArchivePurchaseOrders = async (
 
   await logActivity({
     user: user || 'System',
-    action: `Silently closed & archived ${closedCount} PO(s): ${reason}`,
+    action: archive
+      ? `Silently closed & archived ${closedCount} PO(s): ${reason}`
+      : `Manually marked ${closedCount} PO(s) as Completed: ${reason}`,
     entity: 'purchaseOrders',
-    referenceId: 'SILENT_ARCHIVE_BULK',
+    referenceId: archive ? 'SILENT_ARCHIVE_BULK' : 'MARK_COMPLETED_BULK',
   });
 
   return closedCount;
+};
+
+/**
+ * Silently closes & archives selected POs so they do not appear in Running,
+ * Completed, Overdue Alerts, or Deleted tabs, without modifying Finish Goods,
+ * Job Cards, or P&L records.
+ */
+export const silentArchivePurchaseOrders = async (
+  poIds: string[],
+  user: string,
+  reason: string = 'Silent Close / Old PO Cleanup'
+): Promise<number> => {
+  return bulkClosePurchaseOrdersMode(poIds, user, reason, true);
+};
+
+/**
+ * Marks selected POs as CLOSED (`is_archived = false`) so they move out of
+ * Running/Open/Production and remain visible & clickable in the Completed tab.
+ */
+export const markPurchaseOrdersCompleted = async (
+  poIds: string[],
+  user: string,
+  reason: string = 'Manually Marked Completed'
+): Promise<number> => {
+  return bulkClosePurchaseOrdersMode(poIds, user, reason, false);
 };
 
 export const adjustPurchaseOrderStock = async ({

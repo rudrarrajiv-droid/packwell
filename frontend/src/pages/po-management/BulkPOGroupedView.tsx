@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   ChevronDown, ChevronRight, Calendar, Sparkles, Layers, Truck,
-  Printer, Lock, Share2, Check, Flame, Package
+  Printer, Lock, Share2, Check, Flame, Package, Eye
 } from 'lucide-react';
 import {
   getScheduleAlertInfo,
@@ -83,6 +83,7 @@ interface BulkPOGroupedViewProps {
   onCreatePartJC: (po: EnrichedPOItem, schedule?: PODeliverySchedule | null) => void;
   onOpenRM: (po: EnrichedPOItem) => void;
   onPrintJC: (jc: any) => void;
+  onOpenDetails?: (po: EnrichedPOItem) => void;
   onSecretDoubleClickPo?: (po: EnrichedPOItem) => void;
 }
 
@@ -99,6 +100,7 @@ export default function BulkPOGroupedView({
   onCreatePartJC,
   onOpenRM,
   onPrintJC,
+  onOpenDetails,
   onSecretDoubleClickPo,
 }: BulkPOGroupedViewProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -485,6 +487,18 @@ export default function BulkPOGroupedView({
                                 </button>
                               )}
 
+                              {onOpenDetails && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenDetails(po)}
+                                  className="px-2 py-1.5 text-xs font-bold rounded-lg border border-border bg-background hover:bg-muted text-foreground transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title="View PO details & transaction history"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Details</span>
+                                </button>
+                              )}
+
                               {!po.isCompleted && (
                                 <button
                                   type="button"
@@ -555,7 +569,19 @@ export default function BulkPOGroupedView({
                                         {info.urgency === 'OVERDUE' ? 'OVERDUE' : 'MAKE NOW'}
                                       </span>
                                     )}
-                                    {!po.isCompleted && (
+                                    {onOpenDetails && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenDetails(po)}
+                                  className="px-2 py-1.5 text-xs font-bold rounded-lg border border-border bg-background hover:bg-muted text-foreground transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                  title="View PO details & transaction history"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Details</span>
+                                </button>
+                              )}
+
+                              {!po.isCompleted && (
                                       <button
                                         type="button"
                                         onClick={() => onCreatePartJC(po, slot)}

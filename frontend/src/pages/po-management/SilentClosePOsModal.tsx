@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Archive, CheckSquare, Loader2, Search, ShieldCheck, Square, X } from 'lucide-react';
+import { Archive, CheckCircle2, CheckSquare, Loader2, Search, ShieldCheck, Square, X } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   getPurchaseOrderBalance,
+  markPurchaseOrdersCompleted,
   silentArchivePurchaseOrders,
   type PurchaseOrder,
 } from '../../lib/supabase/purchaseOrderService';
@@ -14,6 +15,7 @@ interface SilentClosePOsModalProps {
 }
 
 type DateFilterMode = 'ALL' | 'MONTH' | 'RANGE';
+type SourceScopeMode = 'OPEN' | 'COMPLETED';
 
 function formatMonthLabel(ym: string): string {
   const [y, m] = ym.split('-');
@@ -29,28 +31,30 @@ export default function SilentClosePOsModal({
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
+  const [sourceScope, setSourceScope] = useState<SourceScopeMode>('OPEN');
   const [dateMode, setDateMode] = useState<DateFilterMode>('ALL');
   const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [reason, setReason] = useState<string>('Dec 2026 Silent Cleanup (Pre-Jan 2027 FG Reset)');
+  const [reason, setReason] = useState<string>('Dec 2026 PO Cleanup');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  // Only non-closed / pending POs by default (or all non-archived POs)
+  // Filter POs by chosen scope: Pending/Open POs (default) OR Completed POs (for hiding old ones)
   const openPOs = useMemo(() => {
     return purchaseOrders
       .filter((po) => {
         const bal = getPurchaseOrderBalance(po);
-        return po.status !== 'CLOSED' && bal > 0;
+        const isDone = po.status === 'CLOSED' || bal <= 0;
+        return sourceScope === 'COMPLETED' ? isDone : !isDone;
       })
       .sort((a, b) => {
         const da = String(a.poDate || a.createdAt || '').slice(0, 10);
         const db = String(b.poDate || b.createdAt || '').slice(0, 10);
         return da.localeCompare(db);
       });
-  }, [purchaseOrders]);
+  }, [purchaseOrders, sourceScope]);
 
   const customersList = useMemo(() => {
     const names = new Set<string>();
@@ -168,7 +172,7 @@ export default function SilentClosePOsModal({
     };
   }, [baseFilteredPOs, selectedIds]);
 
-  const handleSilentClose = async () => {
+  const handleBulkAction = async (mode: 'COMPLETED' | 'ARCHIVE') => {
     const allowedIds = new Set(baseFilteredPOs.map((po) => po.id).filter(Boolean) as string[]);
     const ids = Array.from(selectedIds).filter((id) => allowedIds.has(id));
     if (ids.length === 0) {
@@ -179,23 +183,32 @@ export default function SilentClosePOsModal({
       selectedSummary.customers.length <= 3
         ? selectedSummary.customers.join(', ')
         : `${selectedSummary.customers.slice(0, 3).join(', ')} +${selectedSummary.customers.length - 3} more`;
-    const ok = window.confirm(
-      `Confirm Silent Close?\n\n${ids.length} PO(s) (${selectedSummary.totalBal.toLocaleString('en-IN')} pcs, ₹${selectedSummary.totalVal.toLocaleString('en-IN')}) silently close & archive ho jayenge.\nCustomers: ${custPreview || '-'}\n\n• Running / Completed / Deleted tabs me kisi ko nahi dikhenge.\n• Finish Goods, P&L aur Job Costing par koi asar nahi padega.`
-    );
-    if (!ok) return;
+
+    const isArchive = mode === 'ARCHIVE';
+    const confirmMsg = isArchive
+      ? `Confirm Silent Close & Hide?\n\n${ids.length} PO(s) (${selectedSummary.totalBal.toLocaleString('en-IN')} pcs, ₹${selectedSummary.totalVal.toLocaleString('en-IN')}) sab jagah se hide (archive) ho jayenge.\nCustomers: ${custPreview || '-'}\n\n• Running / Completed / Deleted tabs me kisi ko nahi dikhenge.\n• Finish Goods, P&L aur Job Costing par koi asar nahi padega.`
+      : `Confirm Mark Completed?\n\n${ids.length} PO(s) (${selectedSummary.totalBal.toLocaleString('en-IN')} pcs, ₹${selectedSummary.totalVal.toLocaleString('en-IN')}) Completed mark ho jayenge.\nCustomers: ${custPreview || '-'}\n\n• Running se hatkar Completed tab me dikhenge aur clickable rahenge.\n• Finish Goods aur P&L par koi asar nahi padega.`;
+
+    if (!window.confirm(confirmMsg)) return;
 
     try {
       setIsSubmitting(true);
-      const count = await silentArchivePurchaseOrders(ids, user?.name || 'System', reason.trim());
+      const count = isArchive
+        ? await silentArchivePurchaseOrders(ids, user?.name || 'System', reason.trim())
+        : await markPurchaseOrdersCompleted(ids, user?.name || 'System', reason.trim());
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] }),
         queryClient.invalidateQueries({ queryKey: ['deletedPurchaseOrders'] }),
         queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] }),
       ]);
-      alert(`Done! ${count} PO(s) silently close kar diye gaye hain.`);
+      alert(
+        isArchive
+          ? `Done! ${count} PO(s) silently close & hide kar diye gaye hain.`
+          : `Done! ${count} PO(s) Completed tab me move kar diye gaye hain.`
+      );
       onClose();
     } catch (err: any) {
-      alert(err?.message || 'Failed to silent-close POs');
+      alert(err?.message || 'Failed to update POs');
     } finally {
       setIsSubmitting(false);
     }
@@ -208,6 +221,8 @@ export default function SilentClosePOsModal({
         #silent-close-pos-modal .scpm-header-sub { color: #cbd5e1 !important; }
         #silent-close-pos-modal .scpm-btn-blue,
         #silent-close-pos-modal .scpm-btn-blue * { background-color: #2563eb !important; color: #ffffff !important; }
+        #silent-close-pos-modal .scpm-btn-emerald,
+        #silent-close-pos-modal .scpm-btn-emerald * { background-color: #059669 !important; color: #ffffff !important; }
         #silent-close-pos-modal .scpm-btn-dark,
         #silent-close-pos-modal .scpm-btn-dark * { background-color: #0f172a !important; color: #ffffff !important; }
       `}</style>
@@ -220,13 +235,13 @@ export default function SilentClosePOsModal({
             </div>
             <div>
               <h2 className="scpm-header-title text-base sm:text-lg font-black flex items-center gap-2">
-                Silent Close Old POs (Owner Only)
+                Bulk PO Close &amp; Cleanup (Owner Only)
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                  Hidden Everywhere
+                  Completed ya Hide
                 </span>
               </h2>
               <p className="scpm-header-sub text-xs text-slate-300 mt-0.5">
-                Selected POs na Running me dikhenge, na Completed me, na Deleted me — FG aur P&amp;L bilkul untouched rahenge.
+                &ldquo;Mark Completed&rdquo; se POs Completed tab me dikhenge • &ldquo;Silent Close &amp; Hide&rdquo; se sab jagah se chhup jayenge. FG aur P&amp;L untouched rahenge.
               </p>
             </div>
           </div>
@@ -242,6 +257,24 @@ export default function SilentClosePOsModal({
         {/* Filters */}
         <div className="p-4 bg-secondary/30 border-b border-border flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
           <div className="flex flex-wrap items-center gap-2">
+            {/* Source Scope: Open vs Completed */}
+            <div className="inline-flex items-center rounded-lg border border-border bg-background p-0.5">
+              {(['OPEN', 'COMPLETED'] as SourceScopeMode[]).map((scope) => (
+                <button
+                  key={scope}
+                  type="button"
+                  onClick={() => setSourceScope(scope)}
+                  className={`px-2.5 py-1 rounded-md font-bold cursor-pointer transition-colors ${
+                    sourceScope === scope
+                      ? 'scpm-btn-blue bg-blue-600 text-white'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {scope === 'OPEN' ? 'Open POs' : 'Completed POs'}
+                </button>
+              ))}
+            </div>
+
             {/* Date Mode Pills: All | Month Wise | Date Range */}
             <div className="inline-flex items-center rounded-lg border border-border bg-background p-0.5">
               {(['ALL', 'MONTH', 'RANGE'] as DateFilterMode[]).map((mode) => (
@@ -434,7 +467,7 @@ export default function SilentClosePOsModal({
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={onClose}
@@ -442,14 +475,27 @@ export default function SilentClosePOsModal({
             >
               Cancel
             </button>
+            {sourceScope === 'OPEN' && (
+              <button
+                type="button"
+                disabled={isSubmitting || selectedSummary.count === 0}
+                onClick={() => handleBulkAction('COMPLETED')}
+                className="scpm-btn-emerald px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                title="Close karke Completed tab me dikhayein (staff ko dikhega aur clickable rahega)"
+              >
+                {isSubmitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                Mark Completed ({selectedSummary.count})
+              </button>
+            )}
             <button
               type="button"
               disabled={isSubmitting || selectedSummary.count === 0}
-              onClick={handleSilentClose}
+              onClick={() => handleBulkAction('ARCHIVE')}
               className="scpm-btn-dark px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              title="Sab jagah se hide/archive karein (Running ya Completed me nahi dikhega)"
             >
               {isSubmitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
-              Silent Close Selected ({selectedSummary.count})
+              Silent Close &amp; Hide ({selectedSummary.count})
             </button>
           </div>
         </div>
