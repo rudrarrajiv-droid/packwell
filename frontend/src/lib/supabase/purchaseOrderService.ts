@@ -47,6 +47,12 @@ export interface POTransaction {
   date: string;
   remarks?: string;
   referenceId?: string;
+  invoiceNo?: string;
+  dcNo?: string;
+  vehicleNo?: string;
+  transporterName?: string;
+  place?: string;
+  freight?: number;
   performedBy: string;
   createdAt?: string | null;
 }
@@ -210,6 +216,10 @@ function mapPurchaseOrderRow(row: PurchaseOrderRow): PurchaseOrder {
 
 function mapPOTransactionRow(row: POTransactionRow): POTransaction {
   const rawData = row.raw_data ?? {};
+  const referenceId = row.reference_id ?? rawData.referenceId ?? undefined;
+  const invoiceNo =
+    rawData.invoiceNo ||
+    (row.type === 'OUT' && referenceId && !String(referenceId).startsWith('PO-ADJ') ? String(referenceId) : undefined);
 
   return {
     id: row.firestore_document_id,
@@ -218,7 +228,13 @@ function mapPOTransactionRow(row: POTransactionRow): POTransaction {
     quantity: toNumber(row.quantity),
     date: row.transaction_date ?? rawData.date ?? '',
     remarks: row.remarks ?? rawData.remarks ?? '',
-    referenceId: row.reference_id ?? rawData.referenceId ?? undefined,
+    referenceId,
+    invoiceNo,
+    dcNo: rawData.dcNo ?? undefined,
+    vehicleNo: rawData.vehicleNo ?? undefined,
+    transporterName: rawData.transporterName ?? undefined,
+    place: rawData.place ?? undefined,
+    freight: rawData.freight !== undefined ? toNumber(rawData.freight) : undefined,
     performedBy: row.performed_by ?? rawData.performedBy ?? 'System',
     createdAt: row.created_at ?? null,
   };

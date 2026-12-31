@@ -8,6 +8,7 @@ interface POHistoryModalProps {
   po: PurchaseOrder;
   onClose: () => void;
   onRefreshParent?: () => void;
+  initialFilterType?: 'ALL' | 'IN' | 'OUT';
 }
 
 const formatDateSafe = (dateVal: any): string => {
@@ -31,7 +32,7 @@ const formatDateSafe = (dateVal: any): string => {
   return d.toLocaleDateString('en-GB');
 };
 
-export default function POHistoryModal({ po, onClose, onRefreshParent }: POHistoryModalProps) {
+export default function POHistoryModal({ po, onClose, onRefreshParent, initialFilterType = 'ALL' }: POHistoryModalProps) {
   const [isAdjustOpen, setIsAdjustOpen] = useState(false);
 
   // Fetch transactions for this PO
@@ -41,7 +42,7 @@ export default function POHistoryModal({ po, onClose, onRefreshParent }: POHisto
   });
 
   // Client-Side Filters
-  const [filterType, setFilterType] = useState('ALL');
+  const [filterType, setFilterType] = useState<string>(initialFilterType);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -117,7 +118,7 @@ export default function POHistoryModal({ po, onClose, onRefreshParent }: POHisto
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-black text-foreground">
-                  PO Transaction History
+                  {filterType === 'OUT' ? 'PO Dispatch History' : 'PO Transaction History'}
                 </h2>
                 <span className="px-2 py-0.5 rounded text-xs font-bold bg-secondary text-foreground">
                   PO {po.poNo}
@@ -129,7 +130,9 @@ export default function POHistoryModal({ po, onClose, onRefreshParent }: POHisto
                 )}
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Complete audit ledger & transaction history for {po.customerName}
+                {filterType === 'OUT'
+                  ? `Invoice-wise dispatch dates & quantities for ${po.customerName}`
+                  : `Complete audit ledger & transaction history for ${po.customerName}`}
               </p>
             </div>
           </div>
@@ -291,19 +294,22 @@ export default function POHistoryModal({ po, onClose, onRefreshParent }: POHisto
                 <tr>
                   <th className="px-4 py-3 border-b border-border">Date</th>
                   <th className="px-4 py-3 border-b border-border text-center">Type</th>
+                  <th className="px-4 py-3 border-b border-border">Invoice / Ref</th>
                   <th className="px-4 py-3 border-b border-border text-right">Quantity</th>
                   <th className="px-4 py-3 border-b border-border text-right">Running Balance</th>
                   <th className="px-4 py-3 border-b border-border">User</th>
-                  <th className="px-4 py-3 border-b border-border w-full">Remarks</th>
+                  <th className="px-4 py-3 border-b border-border w-full">Vehicle / Remarks</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {displayData.length === 0 && !isLoading ? (
                   <tr>
-                    <td colSpan={6} className="px-6 py-12 text-center">
+                    <td colSpan={7} className="px-6 py-12 text-center">
                       <div className="flex flex-col items-center justify-center text-muted-foreground gap-2">
                         <FileText className="w-10 h-10 opacity-30" />
-                        <p className="text-sm font-semibold">No transactions recorded for this PO.</p>
+                        <p className="text-sm font-semibold">
+                          {filterType === 'OUT' ? 'Abhi tak koi dispatch (OUT) record nahi hua hai.' : 'No transactions recorded for this PO.'}
+                        </p>
                         <button
                           onClick={() => setIsAdjustOpen(true)}
                           className="px-3 py-1.5 bg-secondary hover:bg-muted text-foreground text-xs font-bold rounded-lg border border-border mt-1 transition-colors"
@@ -316,6 +322,8 @@ export default function POHistoryModal({ po, onClose, onRefreshParent }: POHisto
                 ) : (
                   displayData.map((tx, idx) => {
                     const isNilOrAdj = tx.remarks?.toLowerCase().includes('nil') || tx.remarks?.toLowerCase().includes('adjust');
+                    const invMatch = !tx.invoiceNo && tx.remarks ? tx.remarks.match(/Inv:\s*([^,)]+)/i) : null;
+                    const displayInv = tx.invoiceNo || (invMatch ? invMatch[1].trim() : '');
                     return (
                       <tr key={tx.id || idx} className="hover:bg-muted/30 transition-colors">
                         <td className="px-4 py-3 text-foreground font-medium text-xs">
@@ -336,15 +344,33 @@ export default function POHistoryModal({ po, onClose, onRefreshParent }: POHisto
                             </span>
                           )}
                         </td>
+                        <td className="px-4 py-3 text-xs">
+                          {displayInv && displayInv !== '-' ? (
+                            <span className="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 font-mono font-bold">
+                              {displayInv}
+                            </span>
+                          ) : tx.dcNo ? (
+                            <span className="px-2 py-0.5 rounded bg-muted text-foreground font-mono font-semibold">
+                              DC: {tx.dcNo}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground/60">—</span>
+                          )}
+                        </td>
                         <td className={`px-4 py-3 text-right font-bold font-mono ${tx.type === 'IN' ? 'text-green-600' : 'text-blue-600'}`}>
-                          {tx.type === 'IN' ? '+' : '-'}{tx.quantity}
+                          {tx.type === 'IN' ? '+' : '-'}{tx.quantity.toLocaleString('en-IN')}
                         </td>
                         <td className="px-4 py-3 text-right font-black text-foreground font-mono bg-secondary/10">
-                          {tx.runningBalance}
+                          {tx.runningBalance.toLocaleString('en-IN')}
                         </td>
                         <td className="px-4 py-3 text-muted-foreground text-xs font-medium">{tx.performedBy || 'System'}</td>
                         <td className="px-4 py-3 text-muted-foreground text-xs whitespace-normal max-w-[320px]">
-                          {tx.remarks || <span className="opacity-40 italic">No remarks</span>}
+                          {(tx.vehicleNo || tx.transporterName || tx.place) && (
+                            <div className="font-semibold text-foreground/90 text-[11px]">
+                              {[tx.vehicleNo, tx.transporterName, tx.place].filter(Boolean).join(' • ')}
+                            </div>
+                          )}
+                          <div>{tx.remarks || <span className="opacity-40 italic">No remarks</span>}</div>
                         </td>
                       </tr>
                     );

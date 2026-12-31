@@ -148,17 +148,49 @@ export function getDeliveryAlert(deliveryDateStr?: string | null, isCompleted?: 
   };
 }
 
+function formatShortDDMM(dateStr?: string | null): string {
+  if (!dateStr) return '-';
+  const s = String(dateStr).trim();
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[3]}/${iso[2]}`;
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
+  if (dmy) return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}`;
+  return s.slice(0, 5);
+}
+
+function normalizePoDateIso(dateStr?: string | null, fallbackIso?: string | null): string {
+  const raw = String(dateStr || fallbackIso || '').trim();
+  if (!raw) return '';
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  return '';
+}
+
+function formatMonthShort(ym: string): string {
+  const [y, m] = ym.split('-');
+  const d = new Date(Number(y), Number(m) - 1, 1);
+  if (isNaN(d.getTime())) return ym;
+  return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+}
+
 export default function PurchaseOrders() {
   const { user, hasRole } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const outletContext = useOutletContext<{ headerSlotEl?: HTMLDivElement | null } | null>();
 
-  // Search, View & Filter state
+  // Search, View & Filter state (Default: 'RUNNING' = Open + Production only)
   const [viewMode, setViewMode] = useState<'GROUPED' | 'RADAR' | 'TABLE'>('TABLE');
+  const [tableDensity, setTableDensity] = useState<'COMPACT' | 'DETAILED'>('COMPACT');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'RUNNING' | 'OPEN' | 'PRODUCTION' | 'ALERTS' | 'COMPLETED' | 'DELETED'>('RUNNING');
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
+  const [dateFilterMode, setDateFilterMode] = useState<'ALL' | 'MONTH' | 'RANGE'>('ALL');
+  const [selectedPoMonth, setSelectedPoMonth] = useState<string>('');
+  const [poDateFrom, setPoDateFrom] = useState<string>('');
+  const [poDateTo, setPoDateTo] = useState<string>('');
 
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -168,7 +200,11 @@ export default function PurchaseOrders() {
   const [pendingAdminPo, setPendingAdminPo] = useState<EnrichedPOItem | null>(null);
   const [showSilentClosePinModal, setShowSilentClosePinModal] = useState(false);
   const [showSilentCloseModal, setShowSilentCloseModal] = useState(false);
-  const [historyPo, setHistoryPo] = useState<EnrichedPOItem | null>(null);
+  const [historyModalState, setHistoryModalState] = useState<{
+    po: EnrichedPOItem;
+    initialFilterType: 'ALL' | 'IN' | 'OUT';
+  } | null>(null);
+  const [jcListPo, setJcListPo] = useState<EnrichedPOItem | null>(null);
   const [selectedPoForSchedule, setSelectedPoForSchedule] = useState<EnrichedPOItem | null>(null);
   const [jobCardLaunchContext, setJobCardLaunchContext] = useState<{
     po: EnrichedPOItem;
@@ -449,6 +485,38 @@ export default function PurchaseOrders() {
     });
   }, [deletedPurchaseOrders]);
 
+  const availablePoMonths = useMemo(() => {
+    const counts = new Map<string, number>();
+    enrichedOrders.forEach((po) => {
+      if (statusFilter === 'RUNNING' && po.isCompleted) return;
+      if (statusFilter === 'OPEN' && (po.isCompleted || (po.jobCards?.length || 0) > 0)) return;
+      if (statusFilter === 'PRODUCTION' && (po.isCompleted || (po.jobCards?.length || 0) === 0)) return;
+      if (statusFilter === 'COMPLETED' && !po.isCompleted) return;
+      const iso = normalizePoDateIso(po.poDate, po.createdAt);
+      const ym = iso.slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) {
+        counts.set(ym, (counts.get(ym) || 0) + 1);
+      }
+    });
+    return Array.from(counts.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([ym, count]) => ({ ym, count, label: formatMonthShort(ym) }));
+  }, [enrichedOrders, statusFilter]);
+
+  const matchesPoDateFilter = (po: any): boolean => {
+    if (dateFilterMode === 'ALL') return true;
+    const iso = normalizePoDateIso(po.poDate, po.createdAt);
+    if (dateFilterMode === 'MONTH') {
+      if (!selectedPoMonth) return true;
+      return iso.startsWith(selectedPoMonth);
+    }
+    if (dateFilterMode === 'RANGE') {
+      if (poDateFrom && (!iso || iso < poDateFrom)) return false;
+      if (poDateTo && (!iso || iso > poDateTo)) return false;
+    }
+    return true;
+  };
+
   // Filtered List
   const filteredOrders = useMemo(() => {
     const sourceList: any[] = statusFilter === 'DELETED' ? enrichedDeletedOrders : enrichedOrders;
@@ -460,14 +528,17 @@ export default function PurchaseOrders() {
         if (!matchesCustomer) return false;
       }
 
-      // 2. Status Filter
+      // 2. Date Filter (All / Month Wise / Date Range)
+      if (!matchesPoDateFilter(po)) return false;
+
+      // 3. Status Filter
       if (statusFilter === 'RUNNING' && po.isCompleted) return false;
       if (statusFilter === 'OPEN' && (po.isCompleted || (po.jobCards?.length || 0) > 0)) return false;
       if (statusFilter === 'PRODUCTION' && (po.isCompleted || (po.jobCards?.length || 0) === 0)) return false;
       if (statusFilter === 'COMPLETED' && !po.isCompleted) return false;
       if (statusFilter === 'ALERTS' && (po.isCompleted || (!po.alert.isOverdue && !po.alert.isDueSoon))) return false;
 
-      // 3. Search Filter
+      // 4. Search Filter
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         const poNoMatch = (po.poNo || '').toLowerCase().includes(q);
@@ -497,7 +568,7 @@ export default function PurchaseOrders() {
       if (!a.alert.isDueSoon && b.alert.isDueSoon) return 1;
       return (a.alert.daysDiff || 0) - (b.alert.daysDiff || 0);
     });
-  }, [enrichedOrders, enrichedDeletedOrders, customerFilter, statusFilter, searchTerm]);
+  }, [enrichedOrders, enrichedDeletedOrders, customerFilter, statusFilter, searchTerm, dateFilterMode, selectedPoMonth, poDateFrom, poDateTo]);
 
   // Actions
   const handleClosePo = async (po: any) => {
@@ -601,6 +672,9 @@ export default function PurchaseOrders() {
   const isPoListFiltered =
     customerFilter !== 'ALL' ||
     searchTerm.trim().length > 0 ||
+    dateFilterMode !== 'ALL' ||
+    statusFilter === 'OPEN' ||
+    statusFilter === 'PRODUCTION' ||
     statusFilter === 'ALERTS' ||
     statusFilter === 'COMPLETED' ||
     statusFilter === 'DELETED';
@@ -689,15 +763,15 @@ export default function PurchaseOrders() {
   );
 
   return (
-    <div className="h-full flex flex-col space-y-2.5 overflow-hidden">
+    <div className={cn("h-full flex flex-col overflow-hidden", viewMode === 'TABLE' && tableDensity === 'COMPACT' ? "space-y-1.5" : "space-y-2.5")}>
       {/* Portal Total Pending PO Value into Top Header Bar (fallback inline if no portal slot) */}
       {outletContext?.headerSlotEl
         ? createPortal(topBarSummary, outletContext.headerSlotEl)
         : topBarSummary}
 
       {/* ── Compact Toolbar: Title + View Switcher + Actions + Filters & Search ── */}
-      <div className="p-2.5 bg-card border border-border rounded-xl flex flex-col gap-2 shrink-0 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/70">
+      <div className={cn("bg-card border border-border rounded-xl flex flex-col shrink-0 shadow-2xs", viewMode === 'TABLE' && tableDensity === 'COMPACT' ? "p-2 gap-1.5" : "p-2.5 gap-2")}>
+        <div className={cn("flex flex-wrap items-center justify-between gap-2 border-b border-border/70", viewMode === 'TABLE' && tableDensity === 'COMPACT' ? "pb-1.5" : "pb-2")}>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-lg font-black tracking-tight text-foreground flex items-center gap-1.5">
               Purchase Orders
@@ -837,8 +911,9 @@ export default function PurchaseOrders() {
                   "px-2.5 py-1 text-xs font-bold rounded-lg transition-colors whitespace-nowrap",
                   statusFilter === 'RUNNING' ? "bg-blue-600 text-white" : "bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20"
                 )}
+                title="Default: Sirf Open aur Production POs (Completed excluded)"
               >
-                Running ({kpis.running})
+                Open + Prod ({kpis.running})
               </button>
               <button
                 onClick={() => setStatusFilter('OPEN')}
@@ -890,14 +965,14 @@ export default function PurchaseOrders() {
             </div>
           )}
 
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative flex-1 min-w-[140px]">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-muted-foreground" />
             <input
               type="text"
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
-              placeholder="Search by PO No, Customer, Product, Artwork..."
-              className="w-full pl-8 pr-7 py-1 text-xs sm:text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary shadow-2xs"
+              placeholder="Search PO, Customer, Item..."
+              className="w-full pl-8 pr-7 py-1 text-xs bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary shadow-2xs"
             />
             {searchTerm && (
               <button onClick={() => setSearchTerm('')} className="absolute right-2 top-1.5 text-muted-foreground hover:text-foreground text-xs">
@@ -909,13 +984,105 @@ export default function PurchaseOrders() {
           <select
             value={customerFilter}
             onChange={e => setCustomerFilter(e.target.value)}
-            className="px-2.5 py-1 text-xs sm:text-sm bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary max-w-[200px] font-medium"
+            className="px-2 py-1 text-xs bg-background border border-input rounded-lg text-foreground focus:ring-1 focus:ring-primary max-w-[160px] font-medium"
           >
             <option value="ALL">All Customers</option>
             {activeCustomers.map((c: any) => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
           </select>
+
+          {/* Inline Date Filter: All | Month | Range (zero extra vertical space) */}
+          <div className="inline-flex items-center gap-1 shrink-0">
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-secondary/70 border border-border text-[11px]">
+              {(['ALL', 'MONTH', 'RANGE'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setDateFilterMode(m);
+                    if (m === 'MONTH' && !selectedPoMonth && availablePoMonths.length > 0) {
+                      setSelectedPoMonth(availablePoMonths[0].ym);
+                    }
+                  }}
+                  className={cn(
+                    'px-2 py-0.5 rounded-md font-bold transition-colors cursor-pointer whitespace-nowrap',
+                    dateFilterMode === m
+                      ? 'bg-foreground text-background shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {m === 'ALL' ? 'All Dates' : m === 'MONTH' ? 'Month' : 'Range'}
+                </button>
+              ))}
+            </div>
+
+            {dateFilterMode === 'MONTH' && (
+              <select
+                value={selectedPoMonth}
+                onChange={(e) => setSelectedPoMonth(e.target.value)}
+                className="px-2 py-1 text-xs bg-background border border-input rounded-lg font-bold text-foreground"
+              >
+                <option value="">All Months</option>
+                {availablePoMonths.map((m) => (
+                  <option key={m.ym} value={m.ym}>
+                    {m.label} ({m.count})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {dateFilterMode === 'RANGE' && (
+              <div className="inline-flex items-center gap-1 bg-background px-1.5 py-0.5 rounded-lg border border-input text-[11px]">
+                <input
+                  type="date"
+                  value={poDateFrom}
+                  onChange={(e) => setPoDateFrom(e.target.value)}
+                  className="bg-transparent font-semibold text-foreground focus:outline-none w-[108px]"
+                  title="From PO Date"
+                />
+                <span className="text-muted-foreground">–</span>
+                <input
+                  type="date"
+                  value={poDateTo}
+                  onChange={(e) => setPoDateTo(e.target.value)}
+                  className="bg-transparent font-semibold text-foreground focus:outline-none w-[108px]"
+                  title="To PO Date"
+                />
+              </div>
+            )}
+          </div>
+
+          {viewMode === 'TABLE' && (
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-secondary/70 border border-border text-[11px] shrink-0">
+              <button
+                type="button"
+                onClick={() => setTableDensity('COMPACT')}
+                className={cn(
+                  'px-2 py-0.5 rounded-md font-bold transition-colors cursor-pointer whitespace-nowrap',
+                  tableDensity === 'COMPACT'
+                    ? 'bg-primary text-primary-foreground shadow-2xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+                title="Single-line Excel view (20+ POs on one screen)"
+              >
+                Compact (20+)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTableDensity('DETAILED')}
+                className={cn(
+                  'px-2 py-0.5 rounded-md font-bold transition-colors cursor-pointer whitespace-nowrap',
+                  tableDensity === 'DETAILED'
+                    ? 'bg-foreground text-background shadow-2xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+                title="Multi-line detailed table view"
+              >
+                Detailed
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -924,6 +1091,7 @@ export default function PurchaseOrders() {
         {viewMode === 'RADAR' ? (
           <ProductionRadarTab
             enrichedOrders={enrichedOrders.filter((po) => {
+              if (!matchesPoDateFilter(po)) return false;
               if (customerFilter !== 'ALL') {
                 const match =
                   po.customerId === customerFilter ||
@@ -955,7 +1123,8 @@ export default function PurchaseOrders() {
               onCreatePartJC={(po, schedule) => setJobCardLaunchContext({ po, schedule: schedule || null })}
               onOpenRM={(po) => setSelectedPoForRM(po as any)}
               onPrintJC={(jc) => setPrintingJobCard(jc)}
-              onOpenDetails={(po) => setHistoryPo(po)}
+              onOpenDetails={(po) => setHistoryModalState({ po, initialFilterType: 'ALL' })}
+              onOpenDispatchHistory={(po) => setHistoryModalState({ po, initialFilterType: 'OUT' })}
               onSecretDoubleClickPo={(po) => {
                 if (!isOwnerSalaryAdmin(user) || po.isDeleted) return;
                 if (isPoAdminUnlocked) {
@@ -966,29 +1135,322 @@ export default function PurchaseOrders() {
               }}
             />
           )
-        ) : (
+        ) : tableDensity === 'COMPACT' ? (
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider sticky top-0 z-10 border-b border-border backdrop-blur-sm">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-secondary/70 text-muted-foreground uppercase font-bold text-[10px] tracking-wider sticky top-0 z-10 border-b border-border backdrop-blur-sm whitespace-nowrap">
               <tr>
-                <th className="px-3 py-2.5 w-[13%]">1. PI / PO No</th>
-                <th className="px-3 py-2.5 w-[31%]">2. Customer &amp; Item (RM Status)</th>
-                <th className="px-3 py-2.5 text-right w-[17%]">3. Order Qty &amp; Value</th>
-                <th className="px-3 py-2.5 text-right w-[13%]">4. Balance Qty</th>
-                <th className="px-3 py-2.5 w-[11%]">5. Delivery Date</th>
-                <th className="px-3 py-2.5 text-center w-[15%]">6. Quick Actions</th>
+                <th className="px-2 py-1.5 text-center w-8">#</th>
+                <th className="px-2 py-1.5 w-[108px]">PO / PI No</th>
+                <th className="px-2 py-1.5 w-[96px]">Stage</th>
+                <th className="px-2 py-1.5 w-[125px]">Customer</th>
+                <th className="px-2 py-1.5 min-w-[180px]">Item Name (Click Details)</th>
+                <th className="px-2 py-1.5 text-center w-[68px]">RM</th>
+                <th className="px-2 py-1.5 text-right w-[74px]">Order</th>
+                <th className="px-2 py-1.5 text-right w-[82px]">PO Bal</th>
+                <th className="px-2 py-1.5 text-right w-[90px]">Bal JC</th>
+                <th className="px-2 py-1.5 text-center w-[56px]">Del.</th>
+                <th className="px-2 py-1.5 text-right w-[170px]">JCs &amp; Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody className="divide-y divide-border/80">
               {isLoading ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-muted-foreground text-sm">
+                  <td colSpan={11} className="py-12 text-center text-muted-foreground text-sm">
                     Loading Purchase Orders...
                   </td>
                 </tr>
               ) : filteredOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-16 text-center text-muted-foreground">
+                  <td colSpan={11} className="py-16 text-center text-muted-foreground">
+                    <FileText className="w-10 h-10 mx-auto text-muted mb-2 opacity-50" />
+                    <p className="font-semibold text-sm">No Purchase Orders found.</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">Click &quot;+ New Purchase Order&quot; to enter a PO.</p>
+                  </td>
+                </tr>
+              ) : (
+                filteredOrders.map((po, index) => {
+                  const activeRm = po.batchRmStatus || po.rmStatus;
+                  const jcList = Array.isArray(po.jobCards) ? po.jobCards : [];
+                  const isOverdue = Boolean(po.alert?.isOverdue && !po.isCompleted);
+                  const isDueSoon = Boolean(po.alert?.isDueSoon && !po.isCompleted);
+
+                  return (
+                    <tr
+                      key={po.id || index}
+                      className={cn(
+                        "hover:bg-muted/40 transition-colors whitespace-nowrap h-[31px]",
+                        isOverdue && "bg-red-500/[0.04]",
+                        isDueSoon && "bg-amber-500/[0.04]"
+                      )}
+                    >
+                      {/* # */}
+                      <td className="px-2 py-1 text-center text-[10px] font-bold text-muted-foreground">
+                        {index + 1}
+                      </td>
+
+                      {/* PO / PI No (double-click Owner PIN) */}
+                      <td className="px-2 py-1">
+                        <div className="flex items-center gap-1">
+                          <span
+                            onDoubleClick={() => {
+                              if (!isOwnerSalaryAdmin(user) || po.isDeleted) return;
+                              if (isPoAdminUnlocked) setEditingPo(po);
+                              else setPendingAdminPo(po);
+                            }}
+                            className="font-bold text-foreground truncate max-w-[82px] select-none"
+                            title={`PO: ${po.poNo} • Date: ${po.poDate || '-'}${isOwnerSalaryAdmin(user) ? ' (Double-click for Admin Edit)' : ''}`}
+                          >
+                            {po.poNo}
+                          </span>
+                          {(po.orderRefType === 'PI' || (po.poNo || '').toUpperCase().startsWith('PI-')) && (
+                            <span className="px-1 py-0 text-[9px] font-black rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                              PI
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Stage + Alert compact */}
+                      <td className="px-2 py-1">
+                        <div className="flex items-center gap-1">
+                          {po.isDeleted ? (
+                            <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-red-500/15 text-red-700 dark:text-red-300">
+                              DELETED
+                            </span>
+                          ) : po.isCompleted ? (
+                            <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                              DONE
+                            </span>
+                          ) : jcList.length > 0 ? (
+                            <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                              PROD
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 text-[9px] font-black rounded bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                              OPEN
+                            </span>
+                          )}
+                          {!po.isDeleted && !po.isCompleted && isOverdue && (
+                            <span
+                              className="text-[10px] font-black text-red-600"
+                              title={po.alert.label}
+                            >
+                              🔴{Math.abs(po.alert.daysDiff)}d
+                            </span>
+                          )}
+                          {!po.isDeleted && !po.isCompleted && isDueSoon && (
+                            <span
+                              className="text-[10px] font-black text-amber-600"
+                              title={po.alert.label}
+                            >
+                              🟡{po.alert.daysDiff === 0 ? '0d' : `${po.alert.daysDiff}d`}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Customer */}
+                      <td className="px-2 py-1">
+                        <span
+                          className="font-semibold text-foreground truncate max-w-[120px] block uppercase text-[11px]"
+                          title={`${po.customerName}${po.consignee ? ` (${po.consignee})` : ''}`}
+                        >
+                          {po.customerName}
+                        </span>
+                      </td>
+
+                      {/* Item Name (Clickable -> Full Details) */}
+                      <td className="px-2 py-1 max-w-[240px]">
+                        <button
+                          type="button"
+                          onClick={() => !po.isDeleted && setHistoryModalState({ po, initialFilterType: 'ALL' })}
+                          disabled={Boolean(po.isDeleted)}
+                          className={cn(
+                            "text-left font-bold text-foreground truncate max-w-[235px] block text-[11px]",
+                            !po.isDeleted && "hover:text-primary hover:underline cursor-pointer"
+                          )}
+                          title={`${po.productName}${po.size ? ` • ${po.size}` : ''}${po.artworkNo ? ` • Art: ${po.artworkNo}` : ''} — Click for full PO details`}
+                        >
+                          {po.productName}
+                        </button>
+                      </td>
+
+                      {/* RM Stock (Clickable pill) */}
+                      <td className="px-2 py-1 text-center">
+                        {po.isDeleted ? (
+                          <span className="text-[10px] text-muted-foreground">—</span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPoForRM(po)}
+                            className={cn(
+                              "px-1.5 py-0.5 text-[10px] font-bold rounded border cursor-pointer hover:opacity-80 transition-opacity",
+                              activeRm?.isGreen
+                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                : "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30"
+                            )}
+                            title={`${activeRm?.label || 'RM Status'} — Click to view paper stock`}
+                          >
+                            {activeRm?.isGreen ? '🟢 OK' : '🔴 Short'}
+                          </button>
+                        )}
+                      </td>
+
+                      {/* Order Qty */}
+                      <td
+                        className="px-2 py-1 text-right font-bold text-foreground"
+                        title={`Order: ${(po.orderQty || 0).toLocaleString('en-IN')} pcs • Rate: ₹${(po.rate || 0).toFixed(2)} • Total: ₹${Math.round(po.totalValue).toLocaleString('en-IN')}`}
+                      >
+                        {(po.orderQty || 0).toLocaleString('en-IN')}
+                      </td>
+
+                      {/* PO Balance (Order - Dispatch) — Clickable for Invoice-wise Dispatch History */}
+                      <td className="px-2 py-1 text-right">
+                        <button
+                          type="button"
+                          onClick={() => !po.isDeleted && setHistoryModalState({ po, initialFilterType: 'OUT' })}
+                          disabled={Boolean(po.isDeleted)}
+                          className={cn(
+                            "font-black text-right ml-auto block",
+                            po.balance > 0 ? "text-amber-600" : "text-emerald-600",
+                            !po.isDeleted && "hover:underline cursor-pointer"
+                          )}
+                          title={
+                            po.isDeleted
+                              ? 'Deleted PO'
+                              : `PO Bal: ${(po.balance || 0).toLocaleString('en-IN')} | Dispatched: ${(po.outQty || 0).toLocaleString('en-IN')} | Pending Val: ₹${Math.round(po.pendingValue || 0).toLocaleString('en-IN')} — Click for Invoice-wise Dispatch History`
+                          }
+                        >
+                          {(po.balance || 0).toLocaleString('en-IN')}
+                        </button>
+                      </td>
+
+                      {/* Bal JC (PO Qty - Issued JC Qty) */}
+                      <td
+                        className="px-2 py-1 text-right"
+                        title={
+                          po.isDeleted
+                            ? ''
+                            : `Balance for JC: ${(po.balanceForJc ?? 0).toLocaleString('en-IN')} | Already JC Made: ${(po.jcIssuedQty || 0).toLocaleString('en-IN')}`
+                        }
+                      >
+                        {po.isDeleted ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <span
+                            className={cn(
+                              "font-black",
+                              (po.balanceForJc ?? 0) > 0 ? "text-indigo-700 dark:text-indigo-300" : "text-emerald-600"
+                            )}
+                          >
+                            {(po.balanceForJc ?? 0) === 0 && (po.jcIssuedQty || 0) > 0
+                              ? '0 ✓'
+                              : (po.balanceForJc ?? 0).toLocaleString('en-IN')}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Del Date */}
+                      <td
+                        className="px-2 py-1 text-center text-[11px] font-semibold text-muted-foreground"
+                        title={`PO Date: ${po.poDate || '-'} | Delivery: ${po.deliveryDate || '-'}`}
+                      >
+                        {formatShortDDMM(po.deliveryDate)}
+                      </td>
+
+                      {/* JCs & Actions (Strictly 1 single line even for 10 JCs!) */}
+                      <td className="px-2 py-1 text-right">
+                        {po.isDeleted ? (
+                          <span className="text-[10px] font-bold text-red-600">Deleted</span>
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-1 flex-nowrap">
+                            {jcList.length === 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setPrintingJobCard(jcList[0])}
+                                className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-0.5 cursor-pointer"
+                                title={`JC #${jcList[0].jobCardNo} (${Number(jcList[0].orderQty || 0).toLocaleString('en-IN')} pcs) — Click to View/Print`}
+                              >
+                                <Printer className="w-2.5 h-2.5" />
+                                <span>#{jcList[0].jobCardNo}</span>
+                              </button>
+                            )}
+                            {jcList.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setJcListPo(po)}
+                                className="px-1.5 py-0.5 text-[10px] font-black rounded bg-indigo-600 hover:bg-indigo-700 text-white inline-flex items-center gap-1 cursor-pointer"
+                                title={`${jcList.length} Job Cards (${(po.jcIssuedQty || 0).toLocaleString('en-IN')} pcs) — Click to view & print all`}
+                              >
+                                <Printer className="w-2.5 h-2.5" />
+                                <span>{jcList.length} JCs ▾</span>
+                              </button>
+                            )}
+                            {!po.isCompleted && (po.balanceForJc ?? po.balance) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setJobCardLaunchContext({ po, schedule: po.nextPendingSchedule || null })}
+                                className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-primary hover:bg-primary/90 text-primary-foreground inline-flex items-center gap-0.5 cursor-pointer"
+                                title={`Create Job Card (Bal: ${(po.balanceForJc ?? po.balance).toLocaleString('en-IN')} pcs)`}
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>+JC</span>
+                              </button>
+                            )}
+                            {!po.isCompleted && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedPoForSchedule(po)}
+                                className="px-1 py-0.5 text-[10px] font-bold rounded border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 inline-flex items-center gap-0.5 cursor-pointer"
+                                title="Delivery Schedule"
+                              >
+                                <Calendar className="w-2.5 h-2.5" />
+                                {po.schedules?.length > 0 && <span>{po.schedules.length}</span>}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setHistoryModalState({ po, initialFilterType: 'ALL' })}
+                              className="p-1 rounded border border-border bg-background hover:bg-muted text-foreground cursor-pointer"
+                              title="Full PO Details & History"
+                            >
+                              <Eye className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+        ) : (
+        <div className="flex-1 overflow-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] tracking-wider sticky top-0 z-10 border-b border-border backdrop-blur-sm">
+              <tr>
+                <th className="px-3 py-2.5 w-[12%]">1. PI / PO No</th>
+                <th className="px-3 py-2.5 w-[27%]">2. Customer &amp; Item (RM Status)</th>
+                <th className="px-3 py-2.5 text-right w-[15%]">3. Order Qty &amp; Value</th>
+                <th className="px-3 py-2.5 text-right w-[12%]">4. PO Balance</th>
+                <th className="px-3 py-2.5 text-right w-[12%]">5. Balance JC</th>
+                <th className="px-3 py-2.5 w-[9%]">6. Delivery Date</th>
+                <th className="px-3 py-2.5 text-center w-[13%]">7. Quick Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {isLoading ? (
+                <tr>
+                  <td colSpan={7} className="py-12 text-center text-muted-foreground text-sm">
+                    Loading Purchase Orders...
+                  </td>
+                </tr>
+              ) : filteredOrders.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-16 text-center text-muted-foreground">
                     <FileText className="w-10 h-10 mx-auto text-muted mb-2 opacity-50" />
                     <p className="font-semibold text-sm">No Purchase Orders found.</p>
                     <p className="text-xs text-muted-foreground mt-0.5">Click &quot;+ New Purchase Order&quot; to enter a PO.</p>
@@ -1066,7 +1528,7 @@ export default function PurchaseOrders() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => !po.isDeleted && setHistoryPo(po)}
+                          onClick={() => !po.isDeleted && setHistoryModalState({ po, initialFilterType: 'ALL' })}
                           disabled={Boolean(po.isDeleted)}
                           className={cn(
                             "text-left font-bold text-foreground text-sm mt-0.5 leading-snug block",
@@ -1125,22 +1587,68 @@ export default function PurchaseOrders() {
                         </div>
                       </td>
 
-                      {/* 4. Balance Qty & Pending Value */}
+                      {/* 4. PO Balance Qty (Order - Dispatch) — Clickable for Invoice-wise Dispatch Details */}
                       <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                        <span className={cn(
-                          "font-black text-sm block",
-                          po.balance > 0 ? "text-amber-600" : "text-emerald-600"
-                        )}>
-                          {(po.balance || 0).toLocaleString('en-IN')}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground font-semibold block mt-0.5">
-                          {po.balance > 0
-                            ? `₹${Math.round(po.pendingValue || 0).toLocaleString('en-IN')}`
-                            : 'Completed ✓'}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => !po.isDeleted && setHistoryModalState({ po, initialFilterType: 'OUT' })}
+                          disabled={Boolean(po.isDeleted)}
+                          className={cn(
+                            "ml-auto text-right block group",
+                            !po.isDeleted && "cursor-pointer"
+                          )}
+                          title={po.isDeleted ? 'Deleted PO' : 'Click to view kab-kab aur kis Invoice No se kitna material dispatch hua'}
+                        >
+                          <span className={cn(
+                            "font-black text-sm block",
+                            po.balance > 0 ? "text-amber-600" : "text-emerald-600",
+                            !po.isDeleted && "group-hover:underline"
+                          )}>
+                            {(po.balance || 0).toLocaleString('en-IN')}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground font-semibold block mt-0.5">
+                            {po.balance > 0
+                              ? `₹${Math.round(po.pendingValue || 0).toLocaleString('en-IN')}`
+                              : 'Dispatched ✓'}
+                          </span>
+                          {!po.isDeleted && (
+                            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 group-hover:underline inline-flex items-center gap-0.5 mt-0.5">
+                              <Eye className="w-2.5 h-2.5" />
+                              {(po.outQty || 0) > 0 ? 'Dispatch History' : 'View Dispatch'}
+                            </span>
+                          )}
+                        </button>
                       </td>
 
-                      {/* 5. Delivery Date */}
+                      {/* 5. Balance JC Qty (PO Qty - Issued Job Card Qty) */}
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {po.isDeleted ? (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        ) : (
+                          <>
+                            <span className={cn(
+                              "font-black text-sm block",
+                              (po.balanceForJc ?? 0) > 0 ? "text-indigo-700 dark:text-indigo-300" : "text-emerald-600"
+                            )}>
+                              {(po.balanceForJc ?? 0).toLocaleString('en-IN')}
+                            </span>
+                            <span className="text-[11px] text-muted-foreground font-semibold block mt-0.5">
+                              JC Made: {(po.jcIssuedQty || 0).toLocaleString('en-IN')}
+                            </span>
+                            {po.isCompleted ? (
+                              <span className="text-[10px] font-bold text-emerald-600 block">Closed ✓</span>
+                            ) : (po.balanceForJc ?? 0) === 0 ? (
+                              <span className="text-[10px] font-bold text-emerald-600 block">100% JC ✓</span>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 block">
+                                {po.jcProgressPercent}% JC
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </td>
+
+                      {/* 6. Delivery Date */}
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <span className="font-semibold text-foreground block text-xs">
                           {po.deliveryDate || '-'}
@@ -1192,7 +1700,7 @@ export default function PurchaseOrders() {
 
                             <button
                               type="button"
-                              onClick={() => setHistoryPo(po)}
+                              onClick={() => setHistoryModalState({ po, initialFilterType: 'ALL' })}
                               className="px-2 py-1 text-xs font-bold rounded-lg border border-border bg-background hover:bg-muted text-foreground transition-colors inline-flex items-center gap-1 cursor-pointer"
                               title="View PO details, rates & transaction history"
                             >
@@ -1545,11 +2053,111 @@ export default function PurchaseOrders() {
         </div>
       )}
 
-      {/* PO Details & Transaction History Modal (Clickable from Table & Grouped views) */}
-      {historyPo && (
+      {/* Linked Job Cards Multi-JC Modal (keeps Compact table rows strictly 1 line) */}
+      {jcListPo && (
+        <div className="fixed inset-0 z-[150] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-card w-full max-w-2xl rounded-2xl border border-border shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-5 py-3.5 border-b border-border bg-secondary/40 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-foreground flex items-center gap-2">
+                  <Printer className="w-4 h-4 text-indigo-600" />
+                  Job Cards for PO #{jcListPo.poNo}
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/15 text-indigo-700">
+                    {jcListPo.jobCards.length} JCs
+                  </span>
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {jcListPo.customerName} • {jcListPo.productName} • PO Qty: <b>{(jcListPo.orderQty || 0).toLocaleString('en-IN')}</b> • JC Made: <b>{(jcListPo.jcIssuedQty || 0).toLocaleString('en-IN')}</b> • Bal JC: <b>{(jcListPo.balanceForJc || 0).toLocaleString('en-IN')}</b>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setJcListPo(null)}
+                className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1">
+              <div className="border border-border rounded-xl overflow-hidden">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-secondary/60 text-muted-foreground uppercase font-bold text-[10px] border-b border-border">
+                    <tr>
+                      <th className="px-3 py-2">JC No</th>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2 text-right">Qty</th>
+                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {jcListPo.jobCards.map((jc: any) => (
+                      <tr key={jc.id} className="hover:bg-muted/30">
+                        <td className="px-3 py-2 font-black text-indigo-700">#{jc.jobCardNo}</td>
+                        <td className="px-3 py-2 text-muted-foreground">{jc.jobCardDate || jc.createdAt?.slice(0, 10) || '-'}</td>
+                        <td className="px-3 py-2 text-right font-bold">{Number(jc.orderQty || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-2">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-secondary text-foreground">
+                            {jc.status || 'OPEN'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setJcListPo(null);
+                              setPrintingJobCard(jc);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Printer className="w-3 h-3" />
+                            View / Print
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-border bg-secondary/20 flex items-center justify-between">
+              <div>
+                {!jcListPo.isCompleted && (jcListPo.balanceForJc ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = jcListPo;
+                      setJcListPo(null);
+                      setJobCardLaunchContext({ po: target, schedule: target.nextPendingSchedule || null });
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    + Part JC ({(jcListPo.balanceForJc || 0).toLocaleString('en-IN')} left)
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setJcListPo(null)}
+                className="px-4 py-1.5 rounded-lg border border-border text-xs font-bold hover:bg-muted cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PO Details & Dispatch / Transaction History Modal (Clickable from Table & Grouped views) */}
+      {historyModalState && (
         <POHistoryModal
-          po={historyPo as any}
-          onClose={() => setHistoryPo(null)}
+          key={`${historyModalState.po.id}-${historyModalState.initialFilterType}`}
+          po={historyModalState.po as any}
+          initialFilterType={historyModalState.initialFilterType}
+          onClose={() => setHistoryModalState(null)}
           onRefreshParent={() => {
             queryClient.invalidateQueries({ queryKey: ['purchaseOrders'] });
             queryClient.invalidateQueries({ queryKey: ['poDeliverySchedules'] });

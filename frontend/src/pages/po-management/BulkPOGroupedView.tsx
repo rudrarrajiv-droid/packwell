@@ -27,6 +27,7 @@ export interface EnrichedPOItem {
   inQty: number;
   outQty: number;
   status: string;
+  createdAt?: string | null;
   balance: number;
   isCompleted: boolean;
   isDeleted?: boolean;
@@ -84,6 +85,7 @@ interface BulkPOGroupedViewProps {
   onOpenRM: (po: EnrichedPOItem) => void;
   onPrintJC: (jc: any) => void;
   onOpenDetails?: (po: EnrichedPOItem) => void;
+  onOpenDispatchHistory?: (po: EnrichedPOItem) => void;
   onSecretDoubleClickPo?: (po: EnrichedPOItem) => void;
 }
 
@@ -101,6 +103,7 @@ export default function BulkPOGroupedView({
   onOpenRM,
   onPrintJC,
   onOpenDetails,
+  onOpenDispatchHistory,
   onSecretDoubleClickPo,
 }: BulkPOGroupedViewProps) {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -450,14 +453,19 @@ export default function BulkPOGroupedView({
                           <span className="text-[10px] uppercase font-bold text-emerald-700 block">
                             Bal. Dispatch
                           </span>
-                          <span
+                          <button
+                            type="button"
+                            onClick={() => !po.isDeleted && (onOpenDispatchHistory ? onOpenDispatchHistory(po) : onOpenDetails?.(po))}
+                            disabled={Boolean(po.isDeleted)}
                             className={cn(
-                              'font-black text-sm block',
-                              po.balance > 0 ? 'text-amber-600' : 'text-emerald-600'
+                              'font-black text-sm block lg:ml-auto',
+                              po.balance > 0 ? 'text-amber-600' : 'text-emerald-600',
+                              !po.isDeleted && 'hover:underline cursor-pointer'
                             )}
+                            title="Click to view dispatch dates, qty & invoice numbers"
                           >
                             {po.balance.toLocaleString('en-IN')}
-                          </span>
+                          </button>
                           <span className="text-[10px] text-muted-foreground block">
                             Sent: {(po.outQty || 0).toLocaleString('en-IN')} ({po.progressPercent}%)
                           </span>

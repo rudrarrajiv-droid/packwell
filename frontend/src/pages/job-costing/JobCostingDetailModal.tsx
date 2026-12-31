@@ -89,13 +89,23 @@ export default function JobCostingDetailModal({
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [copiedWhatsapp, setCopiedWhatsapp] = useState(false);
 
+  const loadedJobCardIdRef = React.useRef<string>(initialData.jobCardId);
   useEffect(() => {
-    setData(initialData);
-    setDprDateInput(resolveDefaultDprDate(initialData));
-    setManfDateInput(resolveDefaultManfDate(initialData));
-    setSyncToFg(resolveDefaultSyncToFg(initialData));
-    setConvRateInput(String(initialData.conversionRateUsed));
-  }, [initialData]);
+    // Only reset local unsaved form inputs when switching to a different Job Card or freshly opening
+    if (!isOpen) return;
+    if (loadedJobCardIdRef.current !== initialData.jobCardId) {
+      loadedJobCardIdRef.current = initialData.jobCardId;
+      setData(initialData);
+      setDprDateInput(resolveDefaultDprDate(initialData));
+      setManfDateInput(resolveDefaultManfDate(initialData));
+      setSyncToFg(resolveDefaultSyncToFg(initialData));
+      setConvRateInput(String(initialData.conversionRateUsed));
+    }
+  }, [initialData, isOpen]);
+
+  const preventWheelChange = (e: React.WheelEvent<HTMLInputElement>) => {
+    e.currentTarget.blur();
+  };
 
   const activeProductMatch = useMemo(
     () =>
@@ -805,6 +815,7 @@ export default function JobCostingDetailModal({
                   min="0"
                   value={data.manfBoxQty ?? ''}
                   onChange={(e) => handleManfQtyChange(e.target.value)}
+                  onWheel={preventWheelChange}
                   placeholder="e.g. 98"
                   className="w-28 px-3 py-1.5 bg-card border-2 border-blue-300 rounded-lg text-sm font-black text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs"
                 />
@@ -858,6 +869,7 @@ export default function JobCostingDetailModal({
                   min="0"
                   value={data.saleRatePerBox ?? ''}
                   onChange={(e) => handleSaleRateChange(e.target.value)}
+                  onWheel={preventWheelChange}
                   placeholder="e.g. 65.00"
                   className="w-28 px-3 py-1.5 bg-card border-2 border-indigo-300 rounded-lg text-sm font-black text-indigo-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-xs"
                 />
@@ -950,6 +962,7 @@ export default function JobCostingDetailModal({
                       min="0"
                       value={convRateInput}
                       onChange={(e) => handleConvRateChange(e.target.value)}
+                      onWheel={preventWheelChange}
                       className={cn(
                         'w-24 pl-6 pr-2 py-1 rounded-lg text-xs font-black focus:outline-none focus:ring-2 shadow-xs border-2',
                         isConvRatePreviewModified
@@ -1220,6 +1233,7 @@ export default function JobCostingDetailModal({
                                 e.target.value === '' ? 0 : parseFloat(e.target.value) || 0
                               )
                             }
+                            onWheel={preventWheelChange}
                             placeholder={isHdpe ? '12.750' : '0'}
                             className="w-20 px-1.5 py-1 text-right bg-card border border-border rounded text-xs font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-blue-500"
                             title={isHdpe ? 'HDPE Rate per Meter (₹/Mtr) from inventory. Click to edit.' : 'Rate fetched from Reels Inventory. Click to edit.'}
@@ -1247,6 +1261,7 @@ export default function JobCostingDetailModal({
                               e.target.value === '' ? null : parseFloat(e.target.value) || 0
                             )
                           }
+                          onWheel={preventWheelChange}
                           placeholder={isHdpe ? 'Mtr' : 'e.g. 100'}
                           className="w-24 px-2 py-1 text-center bg-white border border-blue-300 rounded font-bold text-blue-700 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs"
                         />
