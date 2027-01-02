@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { 
   Plus, Users, Building2, HardHat, Upload, Loader2, Trash2, Pencil, 
   UserMinus, UserCheck, Calendar, MapPin, User, AlertCircle, CheckCircle2, Search 
@@ -12,8 +13,12 @@ import {
 
 export default function EmployeesTab() {
   const { user } = useAuth();
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { data: employees = [], isLoading } = useQuery<Employee[]>({
+    queryKey: ['employeesAll'],
+    queryFn: () => getEmployees(false),
+    staleTime: 1000 * 60 * 10,
+  });
   const [showAddModal, setShowAddModal] = useState(false);
   const [filter, setFilter] = useState<'ALL' | 'ACTIVE' | 'LEFT' | 'COMPANY' | 'WAGES_DINESH' | 'WAGES_VIKAS'>('ALL');
   const [isImporting, setIsImporting] = useState(false);
@@ -66,10 +71,6 @@ export default function EmployeesTab() {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    fetchEmployees();
-  }, []);
-
   // Close suggestions when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -82,14 +83,12 @@ export default function EmployeesTab() {
   }, []);
 
   const fetchEmployees = async () => {
-    try {
-      const data = await getEmployees(false);
-      setEmployees(data);
-    } catch (error) {
-      console.error(error);
-    } finally {
-      setIsLoading(false);
-    }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['employeesAll'] }),
+      queryClient.invalidateQueries({ queryKey: ['employeesActive'] }),
+      queryClient.invalidateQueries({ queryKey: ['attendanceDate'] }),
+      queryClient.invalidateQueries({ queryKey: ['attendanceRange'] }),
+    ]);
   };
 
   // Autocomplete suggestions matching typed name

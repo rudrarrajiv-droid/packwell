@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Calendar, FileDown, Loader2, Printer, CheckCircle2, Lock, Unlock, SlidersHorizontal, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getEmployees, type Employee } from '../../lib/supabase/employeeService';
@@ -26,6 +27,7 @@ interface EditableRowData {
 
 export default function SalarySheetTab() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const isOwnerUser = isOwnerSalaryAdmin(user);
 
   const getCurrentMonthRange = () => {
@@ -42,9 +44,6 @@ export default function SalarySheetTab() {
   const initialRange = getCurrentMonthRange();
   const [fromDate, setFromDate] = useState<string>(initialRange.start);
   const [toDate, setToDate] = useState<string>(initialRange.end);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<'COMPANY' | 'WAGES_VIKAS' | 'WAGES_DINESH'>('COMPANY');
   
   // State for editable inputs
@@ -56,27 +55,20 @@ export default function SalarySheetTab() {
   const [showPinModal, setShowPinModal] = useState(false);
   const [showManageVaultModal, setShowManageVaultModal] = useState(false);
 
+  const { data: employees = [], isLoading: empsLoading } = useQuery<Employee[]>({
+    queryKey: ['employeesActive'],
+    queryFn: () => getEmployees(),
+    staleTime: 1000 * 60 * 10,
+  });
 
+  const { data: records = [], isLoading: recsLoading } = useQuery<AttendanceRecord[]>({
+    queryKey: ['attendanceRange', fromDate, toDate],
+    queryFn: () => getAttendanceByDateRange(fromDate, toDate),
+    enabled: Boolean(fromDate && toDate),
+    staleTime: 1000 * 60 * 5,
+  });
 
-  useEffect(() => {
-    fetchData();
-  }, [fromDate, toDate]);
-
-  const fetchData = async () => {
-    setIsLoading(true);
-    try {
-      const [emps, rangeRecords] = await Promise.all([
-        getEmployees(),
-        getAttendanceByDateRange(fromDate, toDate)
-      ]);
-      setEmployees(emps);
-      setRecords(rangeRecords);
-    } catch (error) {
-      console.error(error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const isLoading = empsLoading || recsLoading;
 
   const setThisMonth = () => {
     const range = getCurrentMonthRange();
@@ -679,7 +671,8 @@ export default function SalarySheetTab() {
                 initialVault={ownerVault}
                 onVaultUpdated={(nextVault) => {
                   setOwnerVault(nextVault);
-                  fetchData();
+                  queryClient.invalidateQueries({ queryKey: ['employeesActive'] });
+                  queryClient.invalidateQueries({ queryKey: ['attendanceRange', fromDate, toDate] });
                 }}
                 onLock={() => {
                   setIsOwnerCalcActive(false);

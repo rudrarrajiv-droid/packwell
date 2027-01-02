@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Search, FileDown, Printer, Loader2, IndianRupee } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getEmployees, type Employee } from '../../lib/supabase/employeeService';
@@ -7,34 +8,29 @@ import { getAttendanceByDateRange, type AttendanceRecord } from '../../lib/supab
 export default function LedgerTab() {
   const [fromDate, setFromDate] = useState<string>(new Date().toISOString().substring(0, 8) + '01');
   const [toDate, setToDate] = useState<string>(new Date().toISOString().substring(0, 10));
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [selectedEmpId, setSelectedEmpId] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
-    fetchData();
-  }, [fromDate, toDate]);
+  const { data: employees = [], isLoading: empsLoading } = useQuery<Employee[]>({
+    queryKey: ['employeesActive'],
+    queryFn: () => getEmployees(),
+    staleTime: 1000 * 60 * 10,
+  });
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    try {
-      const [emps, rangeRecords] = await Promise.all([
-        getEmployees(),
-        getAttendanceByDateRange(fromDate, toDate)
-      ]);
-      setEmployees(emps);
-      setRecords(rangeRecords);
-      if (emps.length > 0 && !selectedEmpId) {
-        setSelectedEmpId(emps[0].id!);
-      }
-    } catch (error) {
-      console.error(error);
-    } finally {
-      setIsLoading(false);
+  const { data: records = [], isLoading: recsLoading } = useQuery<AttendanceRecord[]>({
+    queryKey: ['attendanceRange', fromDate, toDate],
+    queryFn: () => getAttendanceByDateRange(fromDate, toDate),
+    enabled: Boolean(fromDate && toDate),
+    staleTime: 1000 * 60 * 5,
+  });
+
+  const isLoading = empsLoading || recsLoading;
+
+  useEffect(() => {
+    if (employees.length > 0 && !selectedEmpId) {
+      setSelectedEmpId(employees[0].id!);
     }
-  };
+  }, [employees, selectedEmpId]);
 
   const selectedEmployee = useMemo(() => {
     return employees.find(e => e.id === selectedEmpId);

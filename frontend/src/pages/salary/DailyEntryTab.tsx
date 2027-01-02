@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { 
   Save, Calendar, Clock, Loader2, IndianRupee, RefreshCw, X, Sun, 
   Briefcase, ArrowRightLeft, AlertTriangle, CheckCircle2 
@@ -23,6 +24,7 @@ interface DailyAttendanceFormState {
 
 export default function DailyEntryTab() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   // "pendingDate" = what user selects in the date picker (not yet loaded)
   const [pendingDate, setPendingDate] = useState<string>(new Date().toISOString().split('T')[0]);
   // "loadedDate" = what the data was actually loaded for
@@ -65,9 +67,21 @@ export default function DailyEntryTab() {
     setMessage(null);
     try {
       const [allEmps, records, vault] = await Promise.all([
-        getEmployees(false),
-        getAttendanceByDate(dateToLoad),
-        getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
+        queryClient.fetchQuery({
+          queryKey: ['employeesAll'],
+          queryFn: () => getEmployees(false),
+          staleTime: 1000 * 60 * 10,
+        }),
+        queryClient.fetchQuery({
+          queryKey: ['attendanceDate', dateToLoad],
+          queryFn: () => getAttendanceByDate(dateToLoad),
+          staleTime: 1000 * 60 * 5,
+        }),
+        queryClient.fetchQuery({
+          queryKey: ['salaryVaultPayload'],
+          queryFn: () => getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
+          staleTime: 1000 * 60 * 10,
+        }),
       ]);
       setSalaryVault(vault);
       
@@ -300,6 +314,11 @@ export default function DailyEntryTab() {
       });
 
       await saveDailyAttendance(loadedDate, recordsToSave, user?.name || 'System');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['attendanceDate', loadedDate] }),
+        queryClient.invalidateQueries({ queryKey: ['attendanceRange'] }),
+        queryClient.invalidateQueries({ queryKey: ['attendanceMonth'] }),
+      ]);
       setMessage({ type: 'success', text: `Attendance saved successfully for ${loadedDate}` });
     } catch (error) {
       console.error(error);
@@ -371,6 +390,12 @@ export default function DailyEntryTab() {
       });
 
       await moveDailyAttendance(loadedDate, targetMoveDate, recordsToMove, user?.name || 'System');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['attendanceDate', loadedDate] }),
+        queryClient.invalidateQueries({ queryKey: ['attendanceDate', targetMoveDate] }),
+        queryClient.invalidateQueries({ queryKey: ['attendanceRange'] }),
+        queryClient.invalidateQueries({ queryKey: ['attendanceMonth'] }),
+      ]);
       setShowMoveModal(false);
       setMessage({
         type: 'success',

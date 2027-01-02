@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Calendar, Users, IndianRupee, Loader2, X, FileDown } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getEmployees, type Employee } from '../../lib/supabase/employeeService';
@@ -21,17 +22,25 @@ export default function MonthlyReportTab() {
   const initialRange = getCurrentMonthRange();
   const [fromDate, setFromDate] = useState<string>(initialRange.start);
   const [toDate, setToDate] = useState<string>(initialRange.end);
-  const [employees, setEmployees] = useState<Employee[]>([]);
-  const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<'ALL' | 'COMPANY' | 'WAGES_DINESH' | 'WAGES_VIKAS'>('ALL');
   const [viewMode, setViewMode] = useState<'DATE' | 'EMPLOYEE' | 'MATRIX'>('MATRIX');
   const [showAllEmployeesInMatrix, setShowAllEmployeesInMatrix] = useState<boolean>(false);
   const [selectedEmployeeForLedger, setSelectedEmployeeForLedger] = useState<Employee | null>(null);
 
-  useEffect(() => {
-    fetchData();
-  }, [fromDate, toDate]);
+  const { data: employees = [], isLoading: empsLoading } = useQuery<Employee[]>({
+    queryKey: ['employeesActive'],
+    queryFn: () => getEmployees(),
+    staleTime: 1000 * 60 * 10,
+  });
+
+  const { data: records = [], isLoading: recsLoading } = useQuery<AttendanceRecord[]>({
+    queryKey: ['attendanceRange', fromDate, toDate],
+    queryFn: () => getAttendanceByDateRange(fromDate, toDate),
+    enabled: Boolean(fromDate && toDate),
+    staleTime: 1000 * 60 * 5,
+  });
+
+  const isLoading = empsLoading || recsLoading;
 
   const setThisMonth = () => {
     const range = getCurrentMonthRange();
@@ -72,21 +81,7 @@ export default function MonthlyReportTab() {
     return dates;
   }, [fromDate, toDate]);
 
-  const fetchData = async () => {
-    setIsLoading(true);
-    try {
-      const [emps, rangeRecords] = await Promise.all([
-        getEmployees(),
-        getAttendanceByDateRange(fromDate, toDate)
-      ]);
-      setEmployees(emps);
-      setRecords(rangeRecords);
-    } catch (error) {
-      console.error(error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  // Shared React Query hooks handle cached fetching across Salary tabs
 
   const filteredEmployees = useMemo(() => {
     return employees.filter(emp => {

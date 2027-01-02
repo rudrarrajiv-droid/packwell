@@ -462,6 +462,11 @@ export function ConfidentialSalaryVaultManager({
       queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] });
       queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] });
       queryClient.invalidateQueries({ queryKey: ['salaryVaultPayload'] });
+      queryClient.invalidateQueries({ queryKey: ['employeesAll'] });
+      queryClient.invalidateQueries({ queryKey: ['employeesActive'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceDate'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceRange'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceMonth'] });
       const refreshedEmps = await getEmployees(false);
       setEmployees(refreshedEmps);
 
@@ -508,6 +513,11 @@ export function ConfidentialSalaryVaultManager({
       queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] });
       queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] });
       queryClient.invalidateQueries({ queryKey: ['salaryVaultPayload'] });
+      queryClient.invalidateQueries({ queryKey: ['employeesAll'] });
+      queryClient.invalidateQueries({ queryKey: ['employeesActive'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceDate'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceRange'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceMonth'] });
       const refreshedEmps = await getEmployees(false);
       setEmployees(refreshedEmps);
       setStatusMsg({
@@ -547,6 +557,11 @@ export function ConfidentialSalaryVaultManager({
       queryClient.invalidateQueries({ queryKey: ['monthlyConversionStats'] });
       queryClient.invalidateQueries({ queryKey: ['conversionCostTrend'] });
       queryClient.invalidateQueries({ queryKey: ['salaryVaultPayload'] });
+      queryClient.invalidateQueries({ queryKey: ['employeesAll'] });
+      queryClient.invalidateQueries({ queryKey: ['employeesActive'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceDate'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceRange'] });
+      queryClient.invalidateQueries({ queryKey: ['attendanceMonth'] });
       const refreshedEmps = await getEmployees(false);
       setEmployees(refreshedEmps);
       setStatusMsg({

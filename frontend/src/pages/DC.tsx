@@ -7,7 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { getOutwardReelTransactionsByMonth, getReelsByIds } from '../lib/supabase/reelService';
 import { hdpeMtrToKg } from '../lib/corrugationUtils';
 import { getDCRecordsByMonth, saveDCRecord, type DCRecord } from '../lib/supabase/dcRecordService';
-import { getAttendanceByMonth } from '../lib/supabase/attendanceService';
+import { getAttendanceByMonth, getArchivedDailyTotalsForMonth } from '../lib/supabase/attendanceService';
 import { getEmployees } from '../lib/supabase/employeeService';
 import { getSalaryVaultPayload, applyActualSalaryRevisionsToAttendance } from '../lib/supabase/salaryRevisionService';
 
@@ -46,12 +46,13 @@ export default function DC() {
   const fetchData = async () => {
     setIsLoading(true);
     try {
-      const [transactions, dcRecords, rawAttendance, employees, salaryVault] = await Promise.all([
+      const [transactions, dcRecords, rawAttendance, employees, salaryVault, archivedDailyMap] = await Promise.all([
         getOutwardReelTransactionsByMonth(selectedMonth),
         getDCRecordsByMonth(selectedMonth),
         getAttendanceByMonth(selectedMonth),
         getEmployees(false),
         getSalaryVaultPayload().catch(() => ({ v: 1 as const, employees: {} })),
+        selectedMonth < '2026-12' ? getArchivedDailyTotalsForMonth(selectedMonth) : Promise.resolve(null),
       ]);
 
       const referencedReelIds = Array.from(
@@ -119,9 +120,13 @@ export default function DC() {
 
         const totalWeight = skWeight + vk20Weight + vk22Weight + vk25Weight + vk28Weight + duplexWeight;
 
-        // Calculate Manpower Cost
-        const dayAttendance = attendance.filter(a => a.date === dateStr);
-        const manpowerCost = dayAttendance.reduce((sum, a) => sum + (a.perDayAmount || 0) + (a.otAmount || 0) + (a.refreshment || 0), 0);
+        // Calculate Manpower Cost (use archived 31-day daily totals for pre-Dec 2026 archived months)
+        const archivedDay = archivedDailyMap ? archivedDailyMap[dateStr] : undefined;
+        const manpowerCost = archivedDailyMap
+          ? (archivedDay ? (archivedDay.perDayAmount || 0) + (archivedDay.otAmount || 0) + (archivedDay.refreshment || 0) : 0)
+          : attendance
+              .filter(a => a.date === dateStr)
+              .reduce((sum, a) => sum + (a.perDayAmount || 0) + (a.otAmount || 0) + (a.refreshment || 0), 0);
 
         // Hide row if neither material nor manpower cost exists
         if (totalWeight === 0 && manpowerCost === 0 && !dcRecords[dateStr]) {

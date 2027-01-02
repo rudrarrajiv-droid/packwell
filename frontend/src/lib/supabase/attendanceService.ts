@@ -34,7 +34,7 @@ export interface AttendanceRecord {
 //   created_at/updated_at -> createdAt/updatedAt
 
 const SELECT_COLUMNS =
-  'firestore_document_id, employee_id, attendance_date, present, ot_hours, refreshment, per_day_amount, ot_amount, updated_by, created_at, updated_at';
+  'firestore_document_id, employee_id, attendance_date, present, ot_hours, refreshment, per_day_amount, ot_amount';
 
 const mapRow = (row: any): AttendanceRecord => ({
   id: row.firestore_document_id,
@@ -45,10 +45,101 @@ const mapRow = (row: any): AttendanceRecord => ({
   refreshment: row.refreshment,
   perDayAmount: row.per_day_amount,
   otAmount: row.ot_amount,
-  updatedBy: row.updated_by ?? undefined,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
 });
+
+export interface ArchivedMonthBucket {
+  rowCount: number;
+  lockedTotal: number;
+  employeeTotals: Array<{
+    employeeId: string;
+    present: number;
+    otHours: number;
+    refreshment: number;
+    perDayAmount: number;
+    otAmount: number;
+  }>;
+  dailyTotals: Array<{
+    date: string;
+    present: number;
+    otHours: number;
+    refreshment: number;
+    perDayAmount: number;
+    otAmount: number;
+  }>;
+}
+
+const ARCHIVED_SNAPSHOT_ENTITY = 'salary_archived_months_v1';
+const ARCHIVED_CUTOFF_MONTH = '2026-12';
+let cachedArchivedMonthsPromise: Promise<Record<string, ArchivedMonthBucket>> | null = null;
+
+async function getArchivedMonthsMap(): Promise<Record<string, ArchivedMonthBucket>> {
+  if (!cachedArchivedMonthsPromise) {
+    cachedArchivedMonthsPromise = (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('activity_logs')
+          .select('details')
+          .eq('entity', ARCHIVED_SNAPSHOT_ENTITY)
+          .order('logged_at', { ascending: false })
+          .limit(1);
+
+        if (!error && data && data.length > 0 && data[0].details) {
+          const parsed = JSON.parse(data[0].details);
+          if (parsed && parsed.months && typeof parsed.months === 'object') {
+            return parsed.months as Record<string, ArchivedMonthBucket>;
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to fetch archived attendance snapshots:', err);
+      }
+      return {};
+    })();
+  }
+  return cachedArchivedMonthsPromise;
+}
+
+function enumerateMonthsInRange(startDate: string, endDate: string): string[] {
+  const sYm = String(startDate || '').slice(0, 7);
+  const eYm = String(endDate || '').slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(sYm) || !/^\d{4}-\d{2}$/.test(eYm) || sYm > eYm) return [];
+  const list: string[] = [];
+  let [y, m] = sYm.split('-').map(Number);
+  const [ey, em] = eYm.split('-').map(Number);
+  while (y < ey || (y === ey && m <= em)) {
+    list.push(`${y}-${String(m).padStart(2, '0')}`);
+    m++;
+    if (m > 12) { m = 1; y++; }
+    if (list.length > 36) break;
+  }
+  return list;
+}
+
+function mapBucketEmployeeTotalsToRecords(yearMonth: string, bucket: ArchivedMonthBucket): AttendanceRecord[] {
+  return (bucket.employeeTotals || []).map((e, idx) => ({
+    id: `arch-${yearMonth}-${idx}-${e.employeeId}`,
+    employeeId: e.employeeId,
+    date: `${yearMonth}-01`,
+    present: Number(e.present) || 0,
+    otHours: Number(e.otHours) || 0,
+    refreshment: Number(e.refreshment) || 0,
+    perDayAmount: Number(e.perDayAmount) || 0,
+    otAmount: Number(e.otAmount) || 0,
+  }));
+}
+
+export const getArchivedDailyTotalsForMonth = async (
+  yearMonth: string
+): Promise<Record<string, { present: number; otHours: number; refreshment: number; perDayAmount: number; otAmount: number }> | null> => {
+  if (!yearMonth || yearMonth >= ARCHIVED_CUTOFF_MONTH) return null;
+  const months = await getArchivedMonthsMap();
+  const bucket = months[yearMonth];
+  if (!bucket || !Array.isArray(bucket.dailyTotals)) return null;
+  const map: Record<string, { present: number; otHours: number; refreshment: number; perDayAmount: number; otAmount: number }> = {};
+  for (const d of bucket.dailyTotals) {
+    if (d.date) map[d.date] = d;
+  }
+  return map;
+};
 
 /**
  * Fetches attendance for a single date. Replaces
@@ -113,6 +204,14 @@ export const getAttendanceByMonth = async (yearMonth: string): Promise<Attendanc
     from += step;
   }
 
+  if (allData.length === 0 && yearMonth < ARCHIVED_CUTOFF_MONTH) {
+    const archived = await getArchivedMonthsMap();
+    const bucket = archived[yearMonth];
+    if (bucket) {
+      return mapBucketEmployeeTotalsToRecords(yearMonth, bucket);
+    }
+  }
+
   return allData.map(mapRow);
 };
 
@@ -150,7 +249,26 @@ export const getAttendanceByDateRange = async (startDate: string, endDate: strin
     from += step;
   }
 
-  return allData.map(mapRow);
+  const mapped = allData.map(mapRow);
+
+  // Append compact archived monthly employee summaries for pre-Dec 2026 archived months when live daily rows are absent
+  if (startDate < `${ARCHIVED_CUTOFF_MONTH}-01`) {
+    const presentMonths = new Set(mapped.map((r) => String(r.date || '').slice(0, 7)));
+    const rangeMonths = enumerateMonthsInRange(startDate, endDate).filter(
+      (ym) => ym < ARCHIVED_CUTOFF_MONTH && !presentMonths.has(ym)
+    );
+    if (rangeMonths.length > 0) {
+      const archived = await getArchivedMonthsMap();
+      for (const ym of rangeMonths) {
+        const bucket = archived[ym];
+        if (bucket) {
+          mapped.push(...mapBucketEmployeeTotalsToRecords(ym, bucket));
+        }
+      }
+    }
+  }
+
+  return mapped;
 };
 
 /**
