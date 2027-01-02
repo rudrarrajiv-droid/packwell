@@ -20,7 +20,8 @@ export default function AppLayout() {
   const hasCustomHeaderPage =
     location.pathname.startsWith('/purchase-orders') ||
     location.pathname.startsWith('/job-costing') ||
-    location.pathname.startsWith('/finish-goods');
+    location.pathname.startsWith('/finish-goods') ||
+    location.pathname.startsWith('/freight');
 
   const handleLogout = () => {
     logout();
