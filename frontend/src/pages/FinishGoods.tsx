@@ -1,4 +1,6 @@
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { useOutletContext } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PackageCheck, Search, ArrowDownToLine, ArrowUpFromLine, FileText, History, Calendar, FileSpreadsheet, Edit, Sliders, AlertTriangle, Printer, GitMerge, ShoppingBag } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -9,6 +11,7 @@ import FinishGoodHistoryModal from './finish-goods/FinishGoodHistoryModal';
 import ExcelImportModal from './finish-goods/ExcelImportModal';
 import ItemLedgerModal from './finish-goods/ItemLedgerModal';
 import CustomerLedgerTab from './finish-goods/CustomerLedgerTab';
+import WipInventoryTab from './finish-goods/WipInventoryTab';
 import FinishGoodAdjustmentModal from './finish-goods/FinishGoodAdjustmentModal';
 import MergeFGProductModal from './finish-goods/MergeFGProductModal';
 import { AddTradingItemModal } from './finish-goods/AddTradingItemModal';
@@ -50,7 +53,7 @@ const getMonthRange = (yearMonth: string): { start: string; end: string } => {
 };
 
 export default function FinishGoods() {
-  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'UNMATCHED' | 'REPORT' | 'CUSTOMER_LEDGER'>('ACTIVE');
+  const [activeTab, setActiveTab] = useState<'ACTIVE' | 'EMPTY' | 'UNMATCHED' | 'REPORT' | 'CUSTOMER_LEDGER' | 'WIP_BOX' | 'WIP_PAPER'>('ACTIVE');
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'ALL' | 'REGULAR' | 'NON-MOVING'>('ALL');
   const [includeEmptyUnmatched, setIncludeEmptyUnmatched] = useState(false);
@@ -111,6 +114,7 @@ export default function FinishGoods() {
   const [itemToFix, setItemToFix] = useState<any>(null);
 
   const queryClient = useQueryClient();
+  const outletContext = useOutletContext<{ headerSlotEl?: HTMLDivElement | null } | null>();
 
   const { data: fgList = [], isLoading, refetch } = useQuery({
     queryKey: ['finishGoods'],
@@ -439,125 +443,138 @@ export default function FinishGoods() {
     return 'Custom Range';
   }, [isAllPeriod, selectedMonth, fromDate, toDate]);
 
-  return (
-    <>
-    <div className="h-[calc(100vh-4rem)] flex flex-col gap-4 p-4 md:p-6 mx-auto w-full print:hidden">
-      {/* Header with Title and Overall Stats */}
-      <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 shrink-0">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center">
-            <PackageCheck className="w-8 h-8 mr-3 text-primary" />
+  const headerBarSummary = (
+    <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+      <div className="flex items-center gap-2 min-w-0">
+        <PackageCheck className="w-6 h-6 text-primary shrink-0" />
+        <div className="min-w-0">
+          <h1 className="text-base sm:text-lg font-black tracking-tight text-foreground leading-tight truncate">
             Finish Goods Inventory
           </h1>
-          <p className="text-muted-foreground mt-1">Track and manage manufactured products inventory</p>
-        </div>
-        <div className="flex flex-col items-start xl:items-end gap-3 w-full xl:w-auto mt-2 xl:mt-0">
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="bg-primary/10 border border-primary/20 px-4 py-3 rounded-xl flex items-center shadow-sm">
-              <div className="text-right">
-                <div className="text-xs font-semibold text-primary uppercase tracking-wider mb-1">Regular Stock Valuation</div>
-                <div className="text-xl font-black text-primary">₹{Math.round(totalRegValue).toLocaleString('en-IN')}</div>
-              </div>
-            </div>
-            {totalNonValue > 0 && (
-              <div className="bg-orange-500/10 border border-orange-500/20 px-4 py-3 rounded-xl flex items-center shadow-sm">
-                <div className="text-right">
-                  <div className="text-xs font-semibold text-orange-600 dark:text-orange-400 uppercase tracking-wider mb-1">Non-Moving Valuation</div>
-                  <div className="text-xl font-black text-orange-600 dark:text-orange-400">₹{Math.round(totalNonValue).toLocaleString('en-IN')}</div>
-                </div>
-              </div>
-            )}
-          </div>
-          
-          <div className="flex flex-wrap items-center gap-2">
-            <button 
-              onClick={() => window.print()}
-              className="bg-secondary text-secondary-foreground border border-border px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow-sm hover:bg-secondary/80 transition-colors"
-            >
-              <Printer className="w-3.5 h-3.5 mr-1.5 text-primary" />
-              Print
-            </button>
-            
-            <button 
-              onClick={() => setIsAuditOpen(true)}
-              className="bg-purple-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-purple-700 transition-colors"
-            >
-              <FileText className="w-3.5 h-3.5 mr-1.5" />
-              FG Audit
-            </button>
-            
-            <button 
-              onClick={() => setIsAuditHistoryOpen(true)}
-              className="bg-purple-100 text-purple-700 border border-purple-200 px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow-sm hover:bg-purple-200 transition-colors"
-            >
-              <History className="w-3.5 h-3.5 mr-1.5" />
-              Audit History
-            </button>
-
-            {activeTab !== 'REPORT' && (
-              <ExportButtons 
-                data={exportData} 
-                filenamePrefix="FinishGoodsInventory"
-                title="Finish Goods"
-                columnMap={{
-                  'customerName': 'Customer',
-                  'productName': 'Product',
-                  'openingQty': 'Opening Qty',
-                  'inQty': 'IN',
-                  'outQty': 'OUT',
-                  'closingBalance': 'Closing Balance',
-                  'nonMovingBalance': 'Non-Moving Balance',
-                  'rate': 'Rate',
-                  'totalValue': 'Total Value',
-                }}
-              />
-            )}
-            
-            <button 
-              onClick={() => setIsHistoryOpen(true)}
-              className="bg-secondary text-secondary-foreground border border-border px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow-sm hover:bg-secondary/80 transition-colors"
-            >
-              <History className="w-3.5 h-3.5 mr-1.5" />
-              Product History
-            </button>
-            
-            <button 
-              onClick={() => setIsExcelImportOpen(true)}
-              className="bg-violet-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-violet-700 transition-colors"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5" />
-              Import
-            </button>
-
-            <button 
-              onClick={() => setIsTradingModalOpen(true)}
-              className="bg-indigo-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-indigo-700 transition-colors"
-              title="Create a purchased & directly sold trading item (name only, no box config)"
-            >
-              <ShoppingBag className="w-3.5 h-3.5 mr-1.5" />
-              + Trading Item
-            </button>
-
-            <button 
-              onClick={() => setIsBulkOutOpen(true)}
-              className="bg-red-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-red-700 transition-colors"
-            >
-              <ArrowUpFromLine className="w-3.5 h-3.5 mr-1.5" />
-              Bulk OUT
-            </button>
-            
-            <button 
-              onClick={() => setIsBulkInOpen(true)}
-              className="bg-green-600 text-white px-3 py-1.5 flex items-center text-xs font-medium rounded-md shadow hover:bg-green-700 transition-colors"
-            >
-              <ArrowDownToLine className="w-3.5 h-3.5 mr-1.5" />
-              Bulk IN
-            </button>
-          </div>
+          <p className="text-[11px] text-muted-foreground hidden sm:block leading-tight">
+            Track &amp; manage manufactured products &amp; WIP stock
+          </p>
         </div>
       </div>
 
-      <div className="flex gap-4 border-b border-border shrink-0">
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="bg-primary/10 border border-primary/25 px-3 py-1 rounded-lg flex items-center gap-2 shadow-2xs">
+          <span className="text-[10px] font-bold text-primary uppercase tracking-wider whitespace-nowrap">
+            Regular Stock:
+          </span>
+          <span className="text-sm sm:text-base font-black text-primary whitespace-nowrap">
+            ₹{Math.round(totalRegValue).toLocaleString('en-IN')}
+          </span>
+        </div>
+        {totalNonValue > 0 && (
+          <div className="bg-orange-500/10 border border-orange-500/25 px-3 py-1 rounded-lg flex items-center gap-2 shadow-2xs">
+            <span className="text-[10px] font-bold text-orange-600 dark:text-orange-400 uppercase tracking-wider whitespace-nowrap">
+              Non-Moving:
+            </span>
+            <span className="text-sm sm:text-base font-black text-orange-600 dark:text-orange-400 whitespace-nowrap">
+              ₹{Math.round(totalNonValue).toLocaleString('en-IN')}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+    {outletContext?.headerSlotEl && createPortal(headerBarSummary, outletContext.headerSlotEl)}
+    <div className="h-[calc(100vh-3.75rem)] flex flex-col gap-2.5 p-2.5 sm:p-3.5 mx-auto w-full print:hidden overflow-hidden">
+      {/* Fallback header if no AppLayout header slot exists */}
+      {!outletContext?.headerSlotEl && headerBarSummary}
+
+      {/* Compact Single-Row Action Bar (Print through Bulk IN in 1 row) */}
+      <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+        <button 
+          onClick={() => window.print()}
+          className="bg-secondary text-secondary-foreground border border-border px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-secondary/80 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Printer className="w-3.5 h-3.5 mr-1 text-primary" />
+          Print
+        </button>
+        
+        <button 
+          onClick={() => setIsAuditOpen(true)}
+          className="bg-purple-600 text-white px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-purple-700 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <FileText className="w-3.5 h-3.5 mr-1" />
+          FG Audit
+        </button>
+        
+        <button 
+          onClick={() => setIsAuditHistoryOpen(true)}
+          className="bg-purple-100 text-purple-700 border border-purple-200 px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-purple-200 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <History className="w-3.5 h-3.5 mr-1" />
+          Audit History
+        </button>
+
+        {activeTab !== 'REPORT' && (
+          <ExportButtons 
+            data={exportData} 
+            filenamePrefix="FinishGoodsInventory"
+            title="Finish Goods"
+            columnMap={{
+              'customerName': 'Customer',
+              'productName': 'Product',
+              'openingQty': 'Opening Qty',
+              'inQty': 'IN',
+              'outQty': 'OUT',
+              'closingBalance': 'Closing Balance',
+              'nonMovingBalance': 'Non-Moving Balance',
+              'rate': 'Rate',
+              'totalValue': 'Total Value',
+            }}
+          />
+        )}
+        
+        <button 
+          onClick={() => setIsHistoryOpen(true)}
+          className="bg-secondary text-secondary-foreground border border-border px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-secondary/80 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <History className="w-3.5 h-3.5 mr-1" />
+          Product History
+        </button>
+        
+        <button 
+          onClick={() => setIsExcelImportOpen(true)}
+          className="bg-violet-600 text-white px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-violet-700 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5 mr-1" />
+          Import
+        </button>
+
+        <button 
+          onClick={() => setIsTradingModalOpen(true)}
+          className="bg-indigo-600 text-white px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap"
+          title="Create a purchased & directly sold trading item (name only, no box config)"
+        >
+          <ShoppingBag className="w-3.5 h-3.5 mr-1" />
+          + Trading Item
+        </button>
+
+        <button 
+          onClick={() => setIsBulkOutOpen(true)}
+          className="bg-red-600 text-white px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-red-700 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <ArrowUpFromLine className="w-3.5 h-3.5 mr-1" />
+          Bulk OUT
+        </button>
+        
+        <button 
+          onClick={() => setIsBulkInOpen(true)}
+          className="bg-green-600 text-white px-2.5 py-1.5 flex items-center text-xs font-medium rounded-md shadow-xs hover:bg-green-700 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <ArrowDownToLine className="w-3.5 h-3.5 mr-1" />
+          Bulk IN
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-3.5 border-b border-border shrink-0">
         <button
           onClick={() => setActiveTab('ACTIVE')}
           className={cn(
@@ -609,9 +626,28 @@ export default function FinishGoods() {
         >
           Customer Ledger
         </button>
+        <button
+          onClick={() => setActiveTab('WIP_BOX')}
+          className={cn(
+            "pb-2 px-1 font-medium text-sm transition-colors border-b-2 flex items-center gap-1.5",
+            activeTab === 'WIP_BOX' ? "border-emerald-600 text-emerald-700 font-bold" : "border-transparent text-muted-foreground hover:text-foreground"
+          )}
+        >
+          WIP Inventory
+        </button>
+        <button
+          onClick={() => setActiveTab('WIP_PAPER')}
+          className={cn(
+            "pb-2 px-1 font-medium text-sm transition-colors border-b-2 flex items-center gap-1.5",
+            activeTab === 'WIP_PAPER' ? "border-indigo-600 text-indigo-700 font-bold" : "border-transparent text-muted-foreground hover:text-foreground"
+          )}
+        >
+          WIP Paper Sheet
+        </button>
       </div>
 
-      {/* Actions & Month / Date-Range Bar */}
+      {/* Actions & Month / Date-Range Bar (hidden on WIP tabs which have dedicated Month/Range & Item filters) */}
+      {activeTab !== 'WIP_BOX' && activeTab !== 'WIP_PAPER' && (
       <div className="flex flex-col gap-3 bg-card p-3.5 rounded-lg border border-border shadow-sm shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Month & Date Range Controls */}
@@ -753,9 +789,22 @@ export default function FinishGoods() {
           </div>
         )}
       </div>
+      )}
 
       <div className="flex-1 bg-card border border-border shadow-sm rounded-lg overflow-hidden flex flex-col">
-        {activeTab === 'CUSTOMER_LEDGER' ? (
+        {activeTab === 'WIP_BOX' ? (
+          <WipInventoryTab
+            mode="BOX"
+            activeProducts={activeProducts}
+            finishGoods={resolvedFgList}
+          />
+        ) : activeTab === 'WIP_PAPER' ? (
+          <WipInventoryTab
+            mode="PAPER"
+            activeProducts={activeProducts}
+            finishGoods={resolvedFgList}
+          />
+        ) : activeTab === 'CUSTOMER_LEDGER' ? (
           <CustomerLedgerTab
             finishGoods={resolvedFgList}
             transactions={transactions}

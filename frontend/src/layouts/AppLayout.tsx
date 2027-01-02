@@ -19,7 +19,8 @@ export default function AppLayout() {
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const hasCustomHeaderPage =
     location.pathname.startsWith('/purchase-orders') ||
-    location.pathname.startsWith('/job-costing');
+    location.pathname.startsWith('/job-costing') ||
+    location.pathname.startsWith('/finish-goods');
 
   const handleLogout = () => {
     logout();

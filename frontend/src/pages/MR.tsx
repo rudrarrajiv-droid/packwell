@@ -7,6 +7,7 @@ import { getRawMaterials, getRawMaterialTransactions } from '../lib/supabase/rmS
 import { getScrapEntries } from '../lib/supabase/scrapService';
 import { getAttendanceByMonth } from '../lib/supabase/attendanceService';
 import { getOrCreateMonthlyReport, saveBatchMonthlyExpenses } from '../lib/supabase/mrService';
+import { getWipPayload, computeMonthlyWipTotals, WIP_ACTIVE_CUTOFF_MONTH } from '../lib/supabase/wipInventoryService';
 import { hdpeMtrToKg } from '../lib/corrugationUtils';
 import { useAuth } from '../contexts/AuthContext';
 import { 
@@ -103,6 +104,17 @@ export default function MR() {
   const { data: rmTransactions = [] } = useQuery({ queryKey: ['rawMaterialTransactions'], queryFn: () => getRawMaterialTransactions() });
   const { data: scrapList = [] } = useQuery({ queryKey: ['scrapEntries'], queryFn: getScrapEntries });
   const isValidMonth = useMemo(() => /^\d{4}-(0[1-9]|1[0-2])$/.test(currentMonth), [currentMonth]);
+  const isDec2026OrLaterWip = useMemo(
+    () => Boolean(isValidMonth && currentMonth >= WIP_ACTIVE_CUTOFF_MONTH),
+    [isValidMonth, currentMonth]
+  );
+
+  const { data: wipPayload } = useQuery({
+    queryKey: ['wipInventory'],
+    queryFn: getWipPayload,
+    enabled: isDec2026OrLaterWip,
+    staleTime: 60000,
+  });
 
   const { data: monthAttendance = [] } = useQuery({
     queryKey: ['attendanceMonth', currentMonth],
@@ -908,7 +920,15 @@ export default function MR() {
   const fgStockValue = useMemo(() => fgList.reduce((acc, curr) => acc + ((curr.closingBalance || 0) * (curr.rate || 0)), 0), [fgList]);
   const nonMovingStockValue = useMemo(() => fgList.reduce((acc, curr) => acc + ((curr.nonMovingBalance || 0) * (curr.rate || 0)), 0), [fgList]);
   const rmStockValue = useMemo(() => rmList.reduce((acc, curr) => acc + ((curr.closingBalance || 0) * (curr.rate || 0)), 0), [rmList]);
-  const wipStockValue = manualData['STOCK:WIP'] || 0;
+  const monthlyWipTotals = useMemo(
+    () => computeMonthlyWipTotals(wipPayload, currentMonth),
+    [wipPayload, currentMonth]
+  );
+  const wipBoxStockValue = isDec2026OrLaterWip ? monthlyWipTotals.boxValue : 0;
+  const wipPaperStockValue = isDec2026OrLaterWip ? monthlyWipTotals.paperValue : 0;
+  const wipStockValue = isDec2026OrLaterWip
+    ? (wipBoxStockValue + wipPaperStockValue)
+    : (manualData['STOCK:WIP'] || 0);
   const paperStockValue = paperTotals.cloAmt;
   const grandTotalStock = fgStockValue + nonMovingStockValue + wipStockValue + paperStockValue + rmStockValue;
 
@@ -1211,6 +1231,9 @@ export default function MR() {
     fgStockValue,
     nonMovingStockValue,
     wipStockValue,
+    isDualWipMode: isDec2026OrLaterWip,
+    wipBoxStockValue,
+    wipPaperStockValue,
     paperStockValue,
     rmStockValue,
     grandTotalStock,
@@ -1230,7 +1253,7 @@ export default function MR() {
     kraftPurchaseWOGST, kraftPurchaseWGST, consumablePurchaseWOGST, consumablePurchaseWGST,
     currentMonthPurchaseWOGST, currentMonthPurchaseWGST,
     totalExpenses, netProfit, profitMarginPercent,
-    fgStockValue, nonMovingStockValue, wipStockValue, paperStockValue, rmStockValue, grandTotalStock,
+    fgStockValue, nonMovingStockValue, wipStockValue, isDec2026OrLaterWip, wipBoxStockValue, wipPaperStockValue, paperStockValue, rmStockValue, grandTotalStock,
     salaryBreakdown, freightBreakdown, consumableBreakdown, lpgBreakdown, cashLedgerBreakdown, expenseSheets,
   ]);
 
@@ -2170,10 +2193,23 @@ export default function MR() {
                       <td className="px-2 py-1 text-slate-700">Slow-Moving / Obsolete Inventory</td>
                       <td className="px-2 py-1 text-right font-bold text-slate-900">₹ {formatINR(nonMovingStockValue)}</td>
                     </tr>
-                    <tr>
-                      <td className="px-2 py-1 text-slate-700">Work in Progress Inventory (Closing)</td>
-                      <td className="px-2 py-1 text-right font-bold text-slate-900">₹ {formatINR(wipStockValue)}</td>
-                    </tr>
+                    {isDec2026OrLaterWip ? (
+                      <>
+                        <tr>
+                          <td className="px-2 py-1 text-slate-700">Work in Progress Inventory: Boxes / Semi-Finished</td>
+                          <td className="px-2 py-1 text-right font-bold text-slate-900">₹ {formatINR(wipBoxStockValue)}</td>
+                        </tr>
+                        <tr>
+                          <td className="px-2 py-1 text-slate-700">Work in Progress Inventory: Paper / Sheets</td>
+                          <td className="px-2 py-1 text-right font-bold text-slate-900">₹ {formatINR(wipPaperStockValue)}</td>
+                        </tr>
+                      </>
+                    ) : (
+                      <tr>
+                        <td className="px-2 py-1 text-slate-700">Work in Progress Inventory (Closing)</td>
+                        <td className="px-2 py-1 text-right font-bold text-slate-900">₹ {formatINR(wipStockValue)}</td>
+                      </tr>
+                    )}
                     <tr className="bg-indigo-50/70 font-semibold">
                       <td className="px-2 py-1 text-indigo-950">Raw Material Inventory: Semi Kraft Paper</td>
                       <td className="px-2 py-1 text-right font-black text-indigo-950">₹ {formatINR(paperStats['Semi Kraft']?.cloAmt || 0)}</td>
@@ -2216,20 +2252,43 @@ export default function MR() {
                   <span className="text-slate-600 font-medium">Slow-Moving / Obsolete Inventory</span>
                   <span className="font-bold text-slate-900">₹ {formatINR(nonMovingStockValue)}</span>
                 </div>
-                <div className="flex justify-between items-center py-1.5 border-b border-slate-100 px-3">
-                  <span className="text-slate-600 font-medium">Work in Progress Inventory (Closing)</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-slate-900">₹</span>
-                    <input
-                      type="number"
-                      placeholder="0"
-                      value={manualData['STOCK:WIP'] !== undefined ? (manualData['STOCK:WIP'] || '') : ''}
-                      onChange={(e) => handleManualChange('STOCK:WIP', e.target.value)}
-                      onBlur={handleSave}
-                      className="w-28 text-right bg-slate-50 border border-slate-200 rounded px-2 py-1 font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                    />
+                {isDec2026OrLaterWip ? (
+                  <>
+                    <div className="flex justify-between items-center py-1.5 border-b border-slate-100 bg-emerald-50/40 px-3">
+                      <span className="text-emerald-950 font-semibold flex items-center gap-1.5">
+                        <span>Work in Progress Inventory: Boxes / Semi-Finished</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                          Auto • FG WIP
+                        </span>
+                      </span>
+                      <span className="font-black text-emerald-950">₹ {formatINR(wipBoxStockValue)}</span>
+                    </div>
+                    <div className="flex justify-between items-center py-1.5 border-b border-slate-100 bg-indigo-50/40 px-3">
+                      <span className="text-indigo-950 font-semibold flex items-center gap-1.5">
+                        <span>Work in Progress Inventory: Paper / Sheets</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 font-bold">
+                          Auto • FG Paper WIP
+                        </span>
+                      </span>
+                      <span className="font-black text-indigo-950">₹ {formatINR(wipPaperStockValue)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex justify-between items-center py-1.5 border-b border-slate-100 px-3">
+                    <span className="text-slate-600 font-medium">Work in Progress Inventory (Closing)</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-slate-900">₹</span>
+                      <input
+                        type="number"
+                        placeholder="0"
+                        value={manualData['STOCK:WIP'] !== undefined ? (manualData['STOCK:WIP'] || '') : ''}
+                        onChange={(e) => handleManualChange('STOCK:WIP', e.target.value)}
+                        onBlur={handleSave}
+                        className="w-28 text-right bg-slate-50 border border-slate-200 rounded px-2 py-1 font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
                 <div className="flex justify-between items-center py-1.5 border-b border-slate-100 bg-indigo-50/40 px-3 mt-1 rounded-t">
                   <span className="text-indigo-900 font-semibold">Raw Material Inventory: Semi Kraft Paper</span>
                   <span className="font-black text-indigo-900">₹ {formatINR(paperStats['Semi Kraft']?.cloAmt || 0)}</span>

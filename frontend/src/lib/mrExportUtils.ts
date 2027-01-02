@@ -136,6 +136,9 @@ export interface MRExportParams {
   fgStockValue: number;
   nonMovingStockValue: number;
   wipStockValue: number;
+  isDualWipMode?: boolean;
+  wipBoxStockValue?: number;
+  wipPaperStockValue?: number;
   paperStockValue: number;
   rmStockValue: number;
   grandTotalStock: number;
@@ -356,10 +359,17 @@ export const buildMRPDFDoc = (params: MRExportParams): jsPDF => {
   const othersStock = params.paperStats['Others']?.cloAmt || 0;
   const hdpeStock = params.paperStats['HDPE']?.cloAmt || 0;
 
+  const wipPdfRows: [string, string][] = params.isDualWipMode
+    ? [
+        ['Work in Progress Inventory: Boxes / Semi-Fin.', fmt(params.wipBoxStockValue || 0)],
+        ['Work in Progress Inventory: Paper / Sheets', fmt(params.wipPaperStockValue || 0)],
+      ]
+    : [['Work in Process Inventory (Closing)', fmt(params.wipStockValue)]];
+
   const stockRows = [
     ['Finished Goods Inventory (Closing)', fmt(params.fgStockValue)],
     ['Slow-Moving / Obsolete Inventory', fmt(params.nonMovingStockValue)],
-    ['Work in Process Inventory (Closing)', fmt(params.wipStockValue)],
+    ...wipPdfRows,
     ['Raw Material: Semi Kraft Paper', fmt(semiKraftStock)],
     ['Raw Material: Virgin Kraft Paper', fmt(virginKraftStock)],
     ['Raw Material: Duplex Paper', fmt(duplexStock)],
@@ -938,10 +948,17 @@ export const exportMRToExcel = (params: MRExportParams) => {
   setMainCell(leftCur, 2, 'Amount (Rs)', STYLES.thRight);
   leftCur++;
 
+  const wipExcelRows: [string, number][] = params.isDualWipMode
+    ? [
+        ['Work in Progress Inventory: Boxes / Semi-Fin.', params.wipBoxStockValue || 0],
+        ['Work in Progress Inventory: Paper / Sheets', params.wipPaperStockValue || 0],
+      ]
+    : [['Work in Process Inventory (Closing)', params.wipStockValue]];
+
   const stockRows = [
     ['Finished Goods Inventory (Closing)', params.fgStockValue],
     ['Slow-Moving / Obsolete Inventory', params.nonMovingStockValue],
-    ['Work in Process Inventory (Closing)', params.wipStockValue],
+    ...wipExcelRows,
     ['Raw Material: Semi Kraft Paper', semiKraftStock],
     ['Raw Material: Virgin Kraft Paper', virginKraftStock],
     ['Raw Material: Duplex Paper', duplexStock],
